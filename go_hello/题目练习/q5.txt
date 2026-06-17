@@ -1,0 +1,57 @@
+package main
+
+import "fmt"
+
+func divide(a, b float64) (float64, error) {
+	if b == 0 {
+		return 0, fmt.Errorf("除数不能为0")
+	}
+	return a / b, nil
+}
+
+func main() {
+	// 测试用例表
+	testCases := []struct {
+		a      float64
+		b      float64
+		expect string // 预期结果描述
+	}{
+		{10, 2, "5.0 (正常除法)"},
+		{1, 3, "0.333... (循环小数)"},
+		{-15, 4, "-3.75 (负数除法)"},
+		{0, 5, "0.0 (被除数为零)"},
+		{2, 0, "错误处理 (除数为零)"},
+	}
+
+	fmt.Println("=== 除法函数测试 ===")
+	for _, tc := range testCases {
+		fmt.Printf("%.1f / %.1f => ", tc.a, tc.b)
+		result, err := divide(tc.a, tc.b)
+
+		if err != nil {
+			fmt.Printf("错误: %v (预期: %s)\n", err, tc.expect)
+		} else {
+			fmt.Printf("%.3f (预期: %s)\n", result, tc.expect)
+		}
+	}
+
+	// 边界值测试
+	fmt.Println("\n=== 边界值测试 ===")
+	edgeCases := []struct {
+		a      float64
+		b      float64
+		expect string
+	}{
+		{1.7976931348623157e308, 2, "最大浮点数除以2"}, // MaxFloat64
+		{1e-323, 1e308, "极小值除以极大值"},
+	}
+
+	for _, ec := range edgeCases {
+		res, err := divide(ec.a, ec.b)
+		if err != nil {
+			fmt.Printf("异常: %v\n", err)
+		} else {
+			fmt.Printf("%e / %e = %e (测试: %s)\n", ec.a, ec.b, res, ec.expect)
+		}
+	}
+}

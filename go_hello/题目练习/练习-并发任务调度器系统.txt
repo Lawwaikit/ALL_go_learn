@@ -1,0 +1,363 @@
+package main
+
+import (
+	"fmt"
+	"math/rand"
+	"strings"
+	"sync"
+	"time"
+)
+
+// 任务状态类型
+type TaskStatus int
+
+const (
+	Pending TaskStatus = iota
+	Running
+	Completed
+	Failed
+)
+
+func (s TaskStatus) String() string {
+	switch s {
+	case Pending:
+		return "Pending"
+	case Running:
+		return "Running"
+	case Completed:
+		return "Completed"
+	case Failed:
+		return "Failed"
+	default:
+		return "Unknown"
+	}
+}
+
+// 任务接口
+type Task interface {
+	ID() string
+	Execute() error
+}
+
+// 基础任务结构体
+type SimpleTask struct {
+	id    string
+	desc  string
+	sleep time.Duration // 模拟任务执行时间
+}
+
+// 调度器结构体
+type Scheduler struct {
+	tasks       []Task                // 所有任务
+	taskStatus  map[string]TaskStatus // 任务ID到状态的映射
+	taskResults map[string]error      // 任务ID到结果的映射
+	taskQueue   chan Task             // 任务队列
+	workerPool  chan struct{}         // 工作池（控制并发数）
+	wg          sync.WaitGroup        // 等待组
+	mu          sync.Mutex            // 互斥锁
+	startTime   time.Time             // 调度器启动时间
+	stopped     bool                  // 调度器是否已停止
+}
+
+// 创建新任务
+func NewSimpleTask(id, desc string, sleep time.Duration) *SimpleTask {
+	task := &SimpleTask{
+		id:    id,
+		desc:  desc,
+		sleep: sleep,
+	}
+	return task
+}
+
+// 实现Task接口
+func (t *SimpleTask) ID() string {
+	return t.id
+}
+
+func (t *SimpleTask) Execute() error {
+	if strings.HasPrefix(t.id, "F") {
+		return fmt.Errorf("Execute Fail!")
+	}
+
+	time.Sleep(t.sleep)
+	return nil
+}
+
+// 创建调度器
+func NewScheduler(maxWorkers int) *Scheduler {
+	scheduler := &Scheduler{
+		tasks:       make([]Task, 0),
+		taskStatus:  make(map[string]TaskStatus),
+		taskResults: make(map[string]error),
+		taskQueue:   make(chan Task, 100), // 任务队列缓冲区大小设为100
+		workerPool:  make(chan struct{}, maxWorkers),
+	}
+	return scheduler
+}
+
+// 添加任务
+func (s *Scheduler) AddTask(task Task) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		fmt.Printf("警告: 调度器已停止，无法添加新任务 %s\n", task.ID())
+		return
+	}
+
+	//初始化任务状态为Pending
+	s.tasks = append(s.tasks, task)
+	s.taskStatus[task.ID()] = Pending
+
+	//增加等待组的计数
+	s.wg.Add(1)
+
+	// 将任务放入队列
+	select {
+	case s.taskQueue <- task:
+		// 任务成功加入队列
+	default:
+		// 队列已满，无法添加任务
+		fmt.Printf("警告: 任务队列已满，无法添加任务 %s\n", task.ID())
+		s.wg.Done() // 减少等待组计数
+	}
+
+}
+
+// 启动调度器
+func (s *Scheduler) Start() {
+	s.mu.Lock()
+	s.startTime = time.Now()
+	s.stopped = false
+	s.mu.Unlock()
+
+	for i := 0; i < cap(s.workerPool); i++ {
+		go s.worker()
+	}
+	fmt.Printf("[调度器启动] 最大工作数: %d, 初始任务数: %d\n", cap(s.workerPool), len(s.tasks))
+
+}
+
+// 停止调度器（等待所有任务完成）
+func (s *Scheduler) Stop() {
+	// 标记调度器为已停止
+	s.mu.Lock()
+	s.stopped = true
+	s.mu.Unlock()
+
+	close(s.taskQueue)
+	s.wg.Wait()
+
+	// 等待所有工作协程结束
+	for i := 0; i < cap(s.workerPool); i++ {
+		s.workerPool <- struct{}{}
+	}
+
+	duration := time.Since(s.startTime)
+	fmt.Printf("[调度器停止] 总耗时: %.2f秒\n", duration.Seconds())
+}
+
+// 工作协程
+func (s *Scheduler) worker() {
+	// 无限循环，直到任务队列关闭
+	for task := range s.taskQueue {
+		// 1. 从工作池获取令牌（控制并发数）
+		s.workerPool <- struct{}{} //写入结构体=获取令牌
+
+		// 2. 更新任务状态为 Running
+		s.mu.Lock()
+		s.taskStatus[task.ID()] = Running
+		s.mu.Unlock()
+
+		// 3. 执行任务
+		result := task.Execute()
+
+		// 4. 记录任务结果
+		s.mu.Lock()
+		if result != nil {
+			s.taskStatus[task.ID()] = Failed
+			s.taskResults[task.ID()] = result
+		} else {
+			s.taskStatus[task.ID()] = Completed
+			s.taskResults[task.ID()] = nil
+		}
+		s.mu.Unlock()
+
+		// 5. 释放工作池令牌
+		<-s.workerPool
+
+		// 6. 通知等待组任务完成
+		s.wg.Done()
+	}
+}
+
+// 获取任务状态
+func (s *Scheduler) GetTaskStatus(taskID string) (TaskStatus, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	status, exists := s.taskStatus[taskID]
+	if !exists {
+		return Failed, fmt.Errorf("任务:%s不存在", taskID)
+	}
+	return status, nil
+}
+
+// 获取任务结果
+func (s *Scheduler) GetTaskResult(taskID string) (error, error) {
+	// 第一个error是任务结果，第二个是查询错误
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	result, exists := s.taskResults[taskID]
+	if !exists {
+		return nil, fmt.Errorf("任务:%s不存在", taskID)
+	}
+	if result != nil {
+		return result, nil
+	}
+	return nil, nil
+}
+
+// 获取调度器统计信息
+func (s *Scheduler) Stats() (total, completed, failed int, duration time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	duration = time.Since(s.startTime)
+	total = len(s.tasks) //总任务数
+	completed = 0        //已完成任务数
+	failed = 0           //失败任务数
+	for _, status := range s.taskStatus {
+		switch status {
+		case Completed:
+			completed++
+		case Failed:
+			failed++
+		}
+	}
+	return total, completed, failed, duration
+}
+
+// 打印任务状态报告
+func (s *Scheduler) PrintReport() {
+	total, completed, failed, duration := s.Stats()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	running := 0 //运行中任务数
+	for _, status := range s.taskStatus {
+		if status == Running {
+			running++
+		}
+	}
+
+	fmt.Printf("[状态报告] 时间: %.1fs, 总数: %d, 完成: %d, 运行中: %d, 失败: %d\n",
+		duration.Seconds(), total, completed, running, failed)
+}
+
+func main() {
+	rand.Seed(time.Now().UnixNano())
+
+	// 创建调度器，最大并发数为4
+	scheduler := NewScheduler(4)
+
+	// 添加初始任务
+	for i := 1; i <= 10; i++ {
+		sleepTime := time.Duration(rand.Intn(500)+300) * time.Millisecond
+		task := NewSimpleTask(fmt.Sprintf("T%03d", i),
+			fmt.Sprintf("任务 %d", i), sleepTime)
+		scheduler.AddTask(task)
+	}
+
+	// 添加一个会失败的任务
+	failTask := NewSimpleTask("F001", "失败任务", 200*time.Millisecond)
+	scheduler.AddTask(failTask)
+
+	// 启动调度器
+	scheduler.Start()
+
+	// 使用WaitGroup确保所有添加任务的goroutine完成
+	var addWg sync.WaitGroup
+
+	// 在调度器运行期间添加更多任务
+	addWg.Add(1)
+	go func() {
+		defer addWg.Done()
+		time.Sleep(500 * time.Millisecond)
+		for i := 11; i <= 15; i++ {
+			sleepTime := time.Duration(rand.Intn(400)+200) * time.Millisecond
+			task := NewSimpleTask(fmt.Sprintf("L%03d", i),
+				fmt.Sprintf("延迟任务 %d", i), sleepTime)
+			scheduler.AddTask(task)
+			time.Sleep(100 * time.Millisecond)
+		}
+	}()
+
+	// 模拟监控任务状态
+	monitorDone := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(200 * time.Millisecond)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-ticker.C:
+				scheduler.PrintReport()
+
+				// 检查是否所有任务都已完成0
+				total, completed, _, _ := scheduler.Stats()
+				if completed == total {
+					return
+				}
+			case <-monitorDone:
+				return
+			}
+		}
+	}()
+
+	// 等待所有添加任务的goroutine完成
+	addWg.Wait()
+
+	// 停止调度器（等待所有任务完成）
+	scheduler.Stop()
+	close(monitorDone) // 通知监控goroutine退出
+
+	// 最终报告
+	fmt.Println("\n===== 最终任务报告 =====")
+	total, completed, failed, duration := scheduler.Stats()
+	fmt.Printf("总任务数: %d\n", total)
+	fmt.Printf("已完成: %d\n", completed)
+	fmt.Printf("失败: %d\n", failed)
+	fmt.Printf("总耗时: %.2f秒\n", duration.Seconds())
+
+	// 打印所有任务状态
+	fmt.Println("\n任务状态:")
+	scheduler.mu.Lock()
+	for id, status := range scheduler.taskStatus {
+		result := "成功"
+		if status == Failed {
+			result = scheduler.taskResults[id].Error()
+		}
+		fmt.Printf("  %s: %s - %s\n", id, status, result)
+	}
+	scheduler.mu.Unlock()
+
+	// 查询特定任务状态和结果
+	fmt.Println("\n任务详情查询:")
+	status, err := scheduler.GetTaskStatus("T005")
+	if err == nil {
+		fmt.Printf("任务 T005 状态: %v\n", status)
+	} else {
+		fmt.Println(err)
+	}
+
+	result, err := scheduler.GetTaskResult("F001")
+	if err == nil {
+		if result != nil {
+			fmt.Printf("任务 F001 结果: %v\n", result)
+		} else {
+			fmt.Println("任务 F001 结果: 成功")
+		}
+	} else {
+		fmt.Println(err)
+	}
+}

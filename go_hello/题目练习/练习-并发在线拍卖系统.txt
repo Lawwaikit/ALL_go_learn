@@ -1,0 +1,380 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+)
+
+// 商品状态
+type ItemStatus int
+
+const (
+	NotStarted ItemStatus = iota
+	Ongoing
+	Ended
+)
+
+func (i ItemStatus) String() string {
+	switch i {
+	case NotStarted:
+		return "未开始"
+	case Ongoing:
+		return "进行中"
+	case Ended:
+		return "已结束"
+	default:
+		return "未知状态"
+	}
+}
+
+// 拍卖商品
+type AuctionItem struct {
+	ID          string
+	Name        string
+	Description string
+	StartPrice  float64
+	CurrentBid  float64
+	Winner      string // 当前最高出价者ID
+	Status      ItemStatus
+	StartTime   time.Time
+	EndTime     time.Time
+	mu          sync.Mutex
+}
+
+// 出价记录
+type Bid struct {
+	ID      string
+	ItemID  string
+	UserID  string
+	Amount  float64
+	BidTime time.Time
+}
+
+// 用户
+type User struct {
+	ID    string
+	Name  string
+	Email string
+}
+
+// 拍卖系统
+type AuctionSystem struct {
+	items map[string]*AuctionItem // 商品ID -> 商品
+	users map[string]*User        // 用户ID -> 用户
+	bids  map[string][]Bid        // 商品ID -> 出价记录
+	// 通道系统
+	bidChan chan BidRequest // 出价请求通道
+	// itemChan chan ItemRequest // 商品管理通道
+	// 并发控制
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+	mu     sync.RWMutex
+	// 定时器相关
+	timers map[string]*time.Timer // 商品ID -> 结束定时器
+}
+
+// 出价请求结构
+type BidRequest struct {
+	UserID   string
+	ItemID   string
+	Amount   float64
+	Response chan BidResult // 用于返回结果的通道
+}
+
+// 出价结果
+type BidResult struct {
+	Success bool
+	Message string
+	Bid     *Bid // 成功的出价记录(可选)
+}
+
+// // 商品管理请求结构
+// type ItemRequest struct {
+// 	Action   ItemAction      // 操作类型
+// 	Item     *AuctionItem    // 商品信息
+// 	Response chan ItemResult // 用于返回结果的通道
+// }
+
+// // 商品操作类型
+// type ItemAction int
+
+// const (
+// 	AddItem ItemAction = iota
+// 	UpdateItem
+// 	EndAuction
+// )
+
+// 商品操作结果
+type ItemResult struct {
+	Success bool
+	Message string
+	Item    *AuctionItem // 操作后的商品状态
+}
+
+// 创建新商品
+func NewAuctionItem(id, name, desc string, startPrice float64, duration time.Duration) *AuctionItem {
+	now := time.Now()
+	return &AuctionItem{
+		ID: id, Name: name,
+		Description: desc,
+		StartPrice:  startPrice,
+		CurrentBid:  startPrice,
+		Status:      NotStarted,
+		StartTime:   now,
+		EndTime:     now.Add(duration),
+	}
+}
+
+// 创建新用户
+func NewUser(id, name, email string) *User {
+	return &User{
+		ID: id, Name: name, Email: email,
+	}
+}
+
+// 创建拍卖系统
+func NewAuctionSystem() *AuctionSystem {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &AuctionSystem{
+		items:   make(map[string]*AuctionItem),
+		users:   make(map[string]*User),
+		bids:    make(map[string][]Bid),
+		bidChan: make(chan BidRequest, 1000),
+		timers:  make(map[string]*time.Timer),
+		ctx:     ctx,
+		cancel:  cancel,
+	}
+}
+
+// 添加商品
+func (a *AuctionSystem) AddItem(item *AuctionItem) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.items[item.ID] = item
+	a.bids[item.ID] = make([]Bid, 0)
+
+	// 设置商品状态检查
+	now := time.Now()
+	fmt.Printf("\n\nnow:  %s \nstart:%s \nend:  %s\n",
+		now, item.StartTime, item.EndTime)
+
+	if now.After(item.EndTime) {
+		item.Status = Ended
+	} else if !now.Before(item.StartTime) {
+		item.Status = Ongoing
+	}
+
+	// 设置结束定时器
+	a.timers[item.ID] = time.AfterFunc(
+		time.Until(item.EndTime),
+		func() { a.endAuction(item.ID) },
+	)
+}
+
+// 添加用户
+func (a *AuctionSystem) AddUser(user *User) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.users[user.ID] = user
+}
+
+// 启动拍卖系统
+func (a *AuctionSystem) Start() {
+	a.wg.Add(1)
+	go a.processBids()
+	fmt.Println("拍卖系统已启动")
+}
+
+// 停止拍卖系统
+func (a *AuctionSystem) Stop() {
+	a.cancel()
+	a.wg.Wait()
+	close(a.bidChan)
+	fmt.Println("拍卖系统已停止")
+}
+
+// 出价接口
+func (a *AuctionSystem) PlaceBid(userID, itemID string, amount float64) BidResult {
+	// 通过信道提交出价请求,然后获取出价结果
+	response := make(chan BidResult)
+	a.bidChan <- BidRequest{
+		UserID:   userID,
+		ItemID:   itemID,
+		Amount:   amount,
+		Response: response,
+	}
+	return <-response
+}
+
+// 获取商品信息
+func (a *AuctionSystem) GetItemInfo(itemID string) (*AuctionItem, error) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	item, exists := a.items[itemID]
+	if !exists {
+		return nil, fmt.Errorf("商品 %s 不存在", itemID)
+	}
+	return item, nil
+}
+
+// 获取用户出价历史
+func (a *AuctionSystem) GetUserBidHistory(userID string) ([]Bid, error) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	// 验证用户
+	if _, exists := a.users[userID]; !exists {
+		return nil, fmt.Errorf("用户 %s 不存在", userID)
+	}
+
+	result := make([]Bid, 0)
+	for _, bids := range a.bids {
+		for _, bid := range bids {
+			if bid.UserID == userID {
+				result = append(result, bid)
+			}
+
+		}
+	}
+	return result, nil
+}
+
+// 结束拍卖
+func (a *AuctionSystem) endAuction(itemID string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	item, exist := a.items[itemID]
+	if !exist {
+		return
+	}
+	item.mu.Lock()
+	item.Status = Ended
+	item.mu.Unlock()
+	fmt.Printf("[拍卖结束] 商品 %s 获胜者: %s, 最终价格: %.2f\n",
+		itemID, item.Winner, item.CurrentBid)
+}
+
+// 处理单个出价
+func (a *AuctionSystem) handleBid(userID, itemID string, amount float64) BidResult {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	// 验证用户
+	if _, exists := a.users[userID]; !exists {
+		return BidResult{false, "用户不存在", nil}
+	}
+	// 验证商品
+	item, exists := a.items[itemID]
+	if !exists {
+		return BidResult{false, "商品不存在", nil}
+	}
+
+	item.mu.Lock()
+	defer item.mu.Unlock()
+
+	if item.Status != Ongoing {
+		return BidResult{false, fmt.Sprintf("商品 %s 状态不为拍卖中", itemID), nil}
+	}
+
+	if amount <= item.CurrentBid {
+		return BidResult{false, fmt.Sprintf("出价金额不得低于%.2f", item.CurrentBid), nil}
+	}
+
+	bid := Bid{
+		ItemID:  itemID,
+		UserID:  userID,
+		Amount:  amount,
+		BidTime: time.Now(),
+	}
+	item.CurrentBid = amount
+	item.Winner = userID
+	a.bids[itemID] = append(a.bids[itemID], bid)
+	return BidResult{true, "出价成功", &bid}
+
+}
+
+// 处理出价请求
+func (a *AuctionSystem) processBids() {
+	defer a.wg.Done()
+	for {
+		select {
+		case req := <-a.bidChan:
+			req.Response <- a.handleBid(req.UserID, req.ItemID, req.Amount)
+		case <-a.ctx.Done():
+			return
+		}
+	}
+}
+
+func main() {
+	auction := NewAuctionSystem()
+
+	// 添加测试用户
+	users := []*User{
+		NewUser("U001", "Alice", "alice@example.com"),
+		NewUser("U002", "Bob", "bob@example.com"),
+		NewUser("U003", "Charlie", "charlie@example.com"),
+	}
+	for _, user := range users {
+		auction.AddUser(user)
+	}
+
+	// 添加拍卖商品
+	items := []*AuctionItem{
+		NewAuctionItem("I001", "古董花瓶", "清代青花瓷", 1000.0, 5*time.Second),
+		NewAuctionItem("I002", "限量版手表", "劳力士2023限量版", 5000.0, 10*time.Second),
+	}
+	for _, item := range items {
+		auction.AddItem(item)
+	}
+
+	// 启动系统
+	auction.Start()
+
+	// 模拟并发出价
+	var wg sync.WaitGroup
+	bidCases := []struct {
+		userID, itemID string
+		amount         float64
+	}{
+		{"U001", "I001", 1200.0},
+		{"U002", "I001", 1500.0},
+		{"U003", "I001", 1300.0},
+		{"U001", "I002", 5500.0},
+		{"U002", "I002", 6000.0},
+	}
+
+	wg.Add(len(bidCases))
+	for i, bc := range bidCases {
+		go func(bidNum int, userID, itemID string, amount float64) {
+			defer wg.Done()
+			result := auction.PlaceBid(userID, itemID, amount)
+			fmt.Printf("出价%d: %s\n", bidNum, result.Message)
+		}(i+1, bc.userID, bc.itemID, bc.amount)
+	}
+	wg.Wait()
+
+	// 查询商品状态
+	info, err := auction.GetItemInfo("I001")
+	if err == nil {
+		fmt.Printf("\n商品I001当前状态:\n%+v\n", info)
+	}
+
+	// 查询用户出价历史
+	history, err := auction.GetUserBidHistory("U001")
+	if err == nil {
+		fmt.Printf("\n用户U001出价历史:\n")
+		for _, bid := range history {
+			fmt.Printf("- 商品%s: %.2f\n", bid.ItemID, bid.Amount)
+		}
+	}
+
+	// 等待拍卖结束
+	fmt.Println("\n等待拍卖结束...")
+	time.Sleep(15 * time.Second)
+
+	// 停止系统
+	auction.Stop()
+}

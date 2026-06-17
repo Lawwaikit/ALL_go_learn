@@ -1,0 +1,87 @@
+package main
+
+import (
+	"fmt"
+)
+
+type Student struct {
+	ID     int
+	Name   string
+	Scores []float64
+}
+
+var students = make(map[int]*Student)
+var defaultSubjects = [3]string{"Math", "English", "Science"}
+
+func main() {
+	// 测试你的代码
+	addStudent(1001, "Alice")
+	addScore(1001, 85.5)
+	addScore(1001, 92.0)
+
+	addStudent(1002, "Bob")
+	addScore(1002, 78.0)
+
+	listAllStudents()
+	printSubjects()
+
+	if s := findStudent(1001); s != nil {
+		fmt.Printf("Average of %s: %.2f\n", s.Name, s.Average())
+	}
+}
+
+// 需要实现的函数
+func addStudent(id int, name string) {
+	students[id] = &Student{
+		ID: id, Name: name,
+	}
+	fmt.Printf("成功添加学生: %s (ID: %d)\n", name, id)
+}
+func addScore(id int, score float64) {
+	students[id].Scores = append(students[id].Scores, score)
+
+}
+func findStudent(id int) *Student {
+	if stu, ok := students[id]; ok {
+		return stu
+	} else {
+		return nil
+	}
+}
+func (s *Student) Average() float64 {
+	totalScore, num := 0.0, 0
+
+	for _, score := range s.Scores {
+		totalScore += score
+		num++
+	}
+	if num == 0 {
+		return 0
+	} else {
+		return totalScore / float64(num)
+	}
+
+}
+func listAllStudents() {
+	fmt.Println("----- 所有学生列表 -----")
+	for _, stu := range students {
+		fmt.Printf("ID:%d Name:%s 成绩:[", stu.ID, stu.Name)
+		for idx, score := range stu.Scores {
+			fmt.Printf("%f", score)
+			if idx < len(stu.Scores)-1 {
+				fmt.Printf(" ")
+			}
+		}
+		fmt.Printf("] 平均分: %f\n", stu.Average())
+	}
+}
+func printSubjects() {
+	fmt.Println("----- 所有科目 -----")
+	for idx, sub := range defaultSubjects {
+		fmt.Printf("%s", sub)
+		if idx < len(defaultSubjects)-1 {
+			fmt.Printf(" |")
+		}
+	}
+	fmt.Println()
+}

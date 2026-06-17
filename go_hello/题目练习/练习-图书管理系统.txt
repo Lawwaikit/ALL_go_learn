@@ -1,0 +1,128 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+type BookStatus int
+
+const (
+	Available BookStatus = iota
+	Borrowed
+)
+
+type Book struct {
+	ISBN    string
+	Title   string
+	Author  string
+	Section string // 所属区域（A/B/C区）
+	Status  BookStatus
+	Records []BorrowRecord
+}
+
+type BorrowRecord struct {
+	Borrower   string
+	BorrowTime time.Time
+	ReturnTime time.Time
+}
+
+var (
+	catalog  = make(map[string]*Book) // 图书目录
+	sections = [3]string{"A区", "B区", "C区"}
+)
+
+// 搜索策略接口
+type SearchStrategy interface {
+	Search(keyword string) []*Book
+}
+
+// 添加书籍（返回错误包含具体原因）
+func AddBook(isbn, title, author, section string) error {
+	if _, exist := catalog[isbn]; exist {
+		return fmt.Errorf("书籍%s已存在", isbn)
+	}
+	validSection := false
+	for _, s := range sections {
+		if section == s {
+			validSection = true
+		}
+	}
+	if !validSection {
+		return fmt.Errorf("无效区域:%s", section)
+	}
+
+	book := &Book{
+		ISBN:    isbn,
+		Title:   title,
+		Author:  author,
+		Section: section,
+		Status:  Available,
+		Records: make([]BorrowRecord, 0),
+	}
+	catalog[isbn] = book
+	return nil
+}
+
+// 借阅操作（指针修改状态）
+func BorrowBook(isbn, borrower string, borrowTime time.Time) error {
+	book, exist := catalog[isbn]
+	if !exist {
+		fmt.Printf("%s借书失败!\n", borrower)
+		return fmt.Errorf("书籍%s不存在", isbn)
+	}
+	if book.Status == Borrowed {
+		fmt.Printf("%s借书失败!\n", borrower)
+		return fmt.Errorf("书籍%s已借出", isbn)
+	}
+	//借出操作
+	book.Status = Borrowed
+	book.Records = append(book.Records, BorrowRecord{
+		Borrower:   borrower,
+		BorrowTime: borrowTime,
+	})
+	fmt.Printf("%s借书成功!\n", borrower)
+	return nil
+}
+
+// 实现搜索策略接口
+type TitleSearch struct{}
+
+func (t *TitleSearch) Search(keyword string) []*Book {
+	result := make([]*Book, 0)
+	for _, book := range catalog {
+		if strings.Contains(book.Title, keyword) { //书籍标题包含关键字
+			result = append(result, book)
+		}
+	}
+	return result
+}
+
+// 统计区域书籍数量
+func SectionStats() map[string]int {
+	result := make(map[string]int, len(sections))
+	for _, book := range catalog {
+		result[book.Section]++
+	}
+	return result
+}
+
+func main() {
+	// 初始化书籍
+	now := time.Now()
+	AddBook("978-7-111-55842-2", "Go语言高级编程", "柴树杉", "A区")
+	AddBook("978-7-115-46138-7", "算法导论", "Thomas Cormen", "B区")
+
+	// 借阅测试
+	BorrowBook("978-7-111-55842-2", "张三", now)
+	BorrowBook("978-7-111-55842-2", "李四", now) // 应失败
+
+	// 使用搜索策略
+	searcher := &TitleSearch{}
+	results := searcher.Search("Go")
+	fmt.Println("找到", len(results), "本相关书籍")
+
+	// 输出统计
+	fmt.Println("区域分布:", SectionStats())
+}

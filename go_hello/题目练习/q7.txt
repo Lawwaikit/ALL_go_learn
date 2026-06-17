@@ -1,0 +1,52 @@
+package main
+
+import "fmt"
+
+type Stack []int
+
+func (s *Stack) push(v int) {
+	*s = append(*s, v)
+}
+
+func (s *Stack) pop() (int, error) {
+	if len(*s) == 0 {
+		return -1, fmt.Errorf("stack is empty")
+	}
+	val := (*s)[len(*s)-1]
+	*s = (*s)[:len(*s)-1]
+	return val, nil
+}
+
+func (s *Stack) print() {
+	if len(*s) == 0 {
+		fmt.Println("当前栈: [空]")
+		return
+	}
+	fmt.Print("当前栈(底->顶): ")
+	for i := 0; i < len(*s); i++ {
+		fmt.Printf("%d", (*s)[i])
+		if i < len(*s)-1 {
+			fmt.Print(" -> ")
+		}
+	}
+	fmt.Println()
+}
+
+func main() {
+	fmt.Println("=== 栈操作测试 ===")
+	var s Stack
+
+	// 空栈测试
+	s.print() // 预期: 当前栈: [空]
+
+	// 压栈测试
+	s.push(10)
+	s.push(20)
+	s.push(30)
+	s.print() // 预期: 当前栈(底->顶): 10 -> 20 -> 30
+
+	// 弹栈测试
+	val, _ := s.pop()
+	fmt.Printf("弹出: %d\n", val) // 预期: 弹出: 30
+	s.print()
+}

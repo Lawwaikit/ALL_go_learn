@@ -1,0 +1,254 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+)
+
+type Graph[T comparable] struct {
+	adj      map[T][]T // 每个节点对应它的邻接节点
+	directed bool      // true 表示有向图，false 表示无向图
+}
+
+// NewGraph 创建一个新图
+func NewGraph[T comparable](directed bool) *Graph[T] {
+	return &Graph[T]{
+		adj:      make(map[T][]T),
+		directed: directed,
+	}
+}
+
+// AddEdge 添加边（默认无向图）
+func (g *Graph[T]) AddEdge(u, v T) {
+	// 添加 u → v
+	if !g.hasNeighbor(u, v) {
+		g.adj[u] = append(g.adj[u], v)
+	}
+	// 如果是无向图，还要加 v → u
+	if !g.directed {
+		if !g.hasNeighbor(v, u) {
+			g.adj[v] = append(g.adj[v], u)
+		}
+	}
+}
+
+// RemoveEdge 删除边
+func (g *Graph[T]) RemoveEdge(u, v T) {
+	g.adj[u] = removeFromSlice(g.adj[u], v)
+	if !g.directed {
+		g.adj[v] = removeFromSlice(g.adj[v], u)
+	}
+}
+
+// RemoveNode 移除节点
+func (g *Graph[T]) RemoveNode(x T) {
+	delete(g.adj, x)
+	for i, neighbor := range g.adj {
+		g.adj[i] = removeFromSlice(neighbor, x)
+	}
+}
+
+// Neighbors 获取邻居
+func (g *Graph[T]) Neighbors(node T) []T {
+	return g.adj[node]
+}
+
+// DFS 遍历
+func (g *Graph[T]) DFS(start T, visit func(T)) {
+	visits := make(map[T]struct{})
+
+	var dfs func(start T)
+	dfs = func(start T) {
+		if _, ok := visits[start]; ok {
+			return
+		}
+		visits[start] = struct{}{}
+		visit(start)
+		//遍历邻居
+		neighbors := g.Neighbors(start)
+		for _, neighbor := range neighbors {
+			dfs(neighbor)
+		}
+	}
+	dfs(start)
+}
+
+// BFS 遍历
+func (g *Graph[T]) BFS(start T, visit func(T)) {
+	visits := make(map[T]struct{})
+	queue := make([]T, 0)
+
+	//start添加到队列
+	queue = append(queue, start)
+
+	for len(queue) != 0 {
+		//pop first
+		node := queue[0]
+		queue = queue[1:]
+
+		if _, ok := visits[node]; ok {
+			continue
+		}
+		visits[node] = struct{}{}
+		visit(node)
+
+		nbs := g.Neighbors(node)
+		for _, nb := range nbs {
+			if _, ok := visits[nb]; !ok {
+				queue = append(queue, nb)
+			}
+		}
+	}
+}
+
+// HasCycleUndirected 是否有环（无向图）
+func (g *Graph[T]) HasCycleUndirected() bool {
+	visited := make(map[T]bool)
+
+	var dfs func(node, parent T) bool
+	dfs = func(node, parent T) bool {
+		visited[node] = true
+
+		for _, neighbour := range g.Neighbors(node) {
+			if !visited[neighbour] {
+				//邻居没访问过,递归访问邻居
+				if dfs(neighbour, node) {
+					return true
+				}
+			} else if neighbour != parent {
+				//邻居访问过且不是parent,说明有环
+				return true
+			}
+		}
+		return false
+	}
+	//各顶点dfs
+	for node := range g.adj {
+		if !visited[node] {
+			if dfs(node, node) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// HasCycleDirected 有向图检测环
+func (g *Graph[T]) HasCycleDirected() bool {
+	visited := make(map[T]bool)
+	onPath := make(map[T]bool) // 当前 DFS 路径上的节点
+
+	var dfs func(node T) bool
+	dfs = func(node T) bool {
+		visited[node] = true
+		onPath[node] = true
+
+		for _, neighbour := range g.Neighbors(node) {
+			if !visited[neighbour] {
+				if dfs(neighbour) {
+					return true
+				}
+			} else if onPath[neighbour] {
+				// 如果访问过且还在当前路径上，说明回到自己 → 有环
+				return true
+			}
+		}
+		onPath[node] = false // 离开当前路径
+		return false
+	}
+	//各顶点dfs
+	for node := range g.adj {
+		if !visited[node] {
+			if dfs(node) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (g *Graph[T]) ToDot() string {
+	var sb strings.Builder
+	if g.directed {
+		sb.WriteString("digraph G {\n")
+	} else {
+		sb.WriteString("graph G {\n")
+	}
+
+	seen := make(map[string]struct{})
+
+	for u, neighbors := range g.adj {
+		for _, v := range neighbors {
+			edge := fmt.Sprintf("\"%v\" -> \"%v\"", u, v)
+			if !g.directed {
+				// 无向图避免重复打印 A-B 与 B-A
+				key := fmt.Sprintf("%v-%v", u, v)
+				if _, ok := seen[key]; ok {
+					continue
+				}
+				reverse := fmt.Sprintf("%v-%v", v, u)
+				seen[reverse] = struct{}{}
+				edge = fmt.Sprintf("\"%v\" -- \"%v\"", u, v)
+			}
+			sb.WriteString("  " + edge + ";\n")
+		}
+	}
+	sb.WriteString("}")
+	return sb.String()
+}
+
+func (g *Graph[T]) Clone() *Graph[T] {
+	newGraph := NewGraph[T](g.directed)
+	for u, neighbors := range g.adj {
+		for _, v := range neighbors {
+			newGraph.AddEdge(u, v)
+		}
+	}
+	return newGraph
+}
+
+// 辅助方法:避免重复边
+func (g *Graph[T]) hasNeighbor(u, v T) bool {
+	for _, neighbor := range g.adj[u] {
+		if neighbor == v {
+			return true
+		}
+	}
+	return false
+}
+
+// 辅助方法:移除切片中的某元素并返回
+func removeFromSlice[T comparable](s []T, target T) []T {
+	for i, val := range s {
+		if val == target {
+			return append(s[:i], s[i+1:]...)
+		}
+	}
+	return s
+}
+
+func main() {
+	g := NewGraph[string](false)
+	g.AddEdge("A", "B")
+	g.AddEdge("A", "C")
+	g.AddEdge("B", "D")
+	g.AddEdge("C", "D")
+
+	fmt.Println("原图 DOT：")
+	fmt.Println(g.ToDot())
+
+	// 删除边
+	g.RemoveEdge("A", "C")
+	fmt.Println("\n删除 A-C 边后 DOT：")
+	fmt.Println(g.ToDot())
+
+	// 删除节点
+	g.RemoveNode("D")
+	fmt.Println("\n删除 D 节点后 DOT：")
+	fmt.Println(g.ToDot())
+
+	// 克隆
+	g2 := g.Clone()
+	fmt.Println("\n克隆后的 DOT：")
+	fmt.Println(g2.ToDot())
+}

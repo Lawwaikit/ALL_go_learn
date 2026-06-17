@@ -1,0 +1,284 @@
+package main
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+)
+
+// TrieNode 表示 Trie 的一个节点
+type TrieNode struct {
+	char     rune
+	children map[rune]*TrieNode // 存储子节点
+	isWord   bool               // 标记是否是完整单词的结尾
+	freq     int                // 热度（词频）
+}
+
+// Trie 表示字典树
+type Trie struct {
+	root *TrieNode
+}
+
+// NewTrie 创建一个新的 Trie
+func NewTrie() *Trie {
+	return &Trie{root: &TrieNode{children: make(map[rune]*TrieNode)}}
+}
+
+// Insert 插入一个单词
+func (t *Trie) Insert(word string) {
+	curr := t.root
+	for _, r := range word {
+		//查找当前字符是否存在
+		child, ok := curr.children[r]
+		if !ok {
+			//不存在则新建分支树
+			child = &TrieNode{
+				char:     r,
+				children: make(map[rune]*TrieNode),
+			}
+			curr.children[r] = child
+		}
+		curr = child
+	}
+	curr.isWord = true
+}
+
+// Search 检查是否包含完整单词
+func (t *Trie) Search(word string) bool {
+	curr := t.root
+	for _, r := range word {
+		//查找当前字符是否存在
+		child, ok := curr.children[r]
+		if !ok {
+			return false
+		}
+		curr = child
+
+	}
+	return curr.isWord
+}
+
+// StartsWith 检查是否有以 prefix 开头的单词
+func (t *Trie) StartsWith(prefix string) bool {
+	curr := t.root
+	for _, r := range prefix {
+		//查找当前字符是否存在
+		child, ok := curr.children[r]
+		if !ok {
+			return false
+		}
+		curr = child
+	}
+	return true
+}
+
+// CollectWordsWithPrefix 返回所有以 prefix 开头的单词
+func (t *Trie) CollectWordsWithPrefix(prefix string) []string {
+	result := make([]string, 0)
+	curr := t.root
+	for _, r := range prefix {
+		//查找当前字符是否存在
+		child, ok := curr.children[r]
+		if !ok {
+			return result
+		}
+		curr = child
+	}
+	//此时搜索完前缀单词,curr=前缀最后一个字符
+
+	// dfs 回溯函数
+	// @Description 使用dfs搜索curr的子节点
+	// @Param	node *TrieNode	当前节点
+	// @Param	path string		记录访问过的字符
+	var dfs func(node *TrieNode, path string)
+	dfs = func(node *TrieNode, path string) {
+		if node == nil {
+			return
+		}
+		if node.isWord {
+			//当前是单词,记录
+			result = append(result, path)
+		}
+		// 递归child
+		for ch, child := range node.children {
+			dfs(child, path+string(ch))
+		}
+	}
+	dfs(curr, prefix)
+	return result
+}
+
+// CountPrefix 返回有多少单词以 prefix 开头
+func (t *Trie) CountPrefix(prefix string) int {
+	return len(t.CollectWordsWithPrefix(prefix))
+}
+
+// Delete 删除一个单词（可选进阶）
+func (t *Trie) Delete(word string) bool {
+	// 记录访问过的节点
+	visits := make([]*TrieNode, 0)
+	curr := t.root
+	for _, r := range word {
+		// 记录访问节点
+		visits = append(visits, curr)
+
+		//查找当前字符是否存在
+		child, ok := curr.children[r]
+		if !ok {
+			return false
+		}
+		curr = child
+	}
+	visits = append(visits, curr)
+	// 到单词最后一个字符,检查序列是单词,才进行删除
+	if curr.isWord {
+		// 情况1:最简单的,单词后面还有其他单词(如app, apple, 删除app),只标记isWord=false即可
+		if len(curr.children) != 0 {
+			curr.isWord = false
+			return true
+		}
+		//情况2:单词后面没有其他单词,需要往上删除(如app, apple, 删除apple, 需要删除le),此时visit=[apple], curr=e
+		// 定义找到父节点的方法
+		var getParent func(*TrieNode) *TrieNode
+		getParent = func(node *TrieNode) *TrieNode {
+			indexAt := -1
+			for i2, visit := range visits {
+				if visit == node {
+					indexAt = i2
+					break
+				}
+			}
+			if indexAt == -1 || indexAt == 0 {
+				return nil
+			} else {
+				return visits[indexAt-1]
+			}
+		}
+		child := curr
+		parent := getParent(child) // parent=l, curr=e
+		//迭代向上查找
+		for {
+			delete(parent.children, child.char)
+			//删除后,剩余其他字符,或当前字符是单词,代表不需要再向上删除
+			if len(parent.children) != 0 || parent.isWord {
+				return true
+			}
+			parent, child = getParent(parent), parent
+		}
+	}
+
+	return false
+}
+
+// InsertWithFreq 插入词和频率（如果已存在就更新）
+func (t *Trie) InsertWithFreq(word string, freq int) {
+	curr := t.root
+	for _, r := range word {
+		//查找当前字符是否存在
+		child, ok := curr.children[r]
+		if !ok {
+			//不存在则新建分支树
+			child = &TrieNode{
+				char:     r,
+				children: make(map[rune]*TrieNode),
+			}
+			curr.children[r] = child
+		}
+		curr = child
+	}
+	curr.isWord = true
+	curr.freq = freq
+}
+
+// TopNWordsWithPrefix 返回以 prefix 开头的前 N 个热词
+func (t *Trie) TopNWordsWithPrefix(prefix string, n int) []string {
+	curr := t.root
+	for _, r := range prefix {
+		//查找当前字符是否存在
+		child, ok := curr.children[r]
+		if !ok {
+			return []string{}
+		}
+		curr = child
+	}
+	//此时搜索完前缀单词,curr=前缀最后一个字符
+
+	// dfs 回溯函数
+	// @Description 使用dfs搜索curr的子节点
+	// @Param	node *TrieNode	当前节点
+	// @Param	path string		记录访问过的字符
+	var dfs func(node *TrieNode, path string)
+
+	type wordFreq struct {
+		word string
+		freq int
+	}
+	result := make([]wordFreq, 0)
+
+	dfs = func(node *TrieNode, path string) {
+		if node == nil {
+			return
+		}
+		if node.isWord {
+			//当前是单词,记录
+			result = append(result, wordFreq{
+				word: path,
+				freq: node.freq,
+			})
+		}
+		// 递归child
+		for ch, child := range node.children {
+			dfs(child, path+string(ch))
+		}
+	}
+	dfs(curr, prefix)
+	sort.Slice(result, func(i, j int) bool {
+		return result[i].freq > result[j].freq
+	})
+	if n > len(result) {
+		n = len(result)
+	}
+	strResult := make([]string, n)
+	for i := 0; i < n; i++ {
+		strResult[i] = result[i].word
+	}
+	return strResult
+}
+
+func (t *Trie) PrintTree() {
+	var dfs func(node *TrieNode, prefix string, level int)
+	dfs = func(node *TrieNode, prefix string, level int) {
+		for ch, child := range node.children {
+			isWordMark := ""
+			if child.isWord {
+				isWordMark = "✅"
+			}
+			fmt.Printf("%s├─ %c %s\n", strings.Repeat("│  ", level), ch, isWordMark)
+			dfs(child, prefix+string(ch), level+1)
+		}
+	}
+	fmt.Println("Trie Structure:")
+	dfs(t.root, "", 0)
+}
+
+func main() {
+	trie := NewTrie()
+
+	trie.InsertWithFreq("apple", 10)
+	trie.InsertWithFreq("app", 30)
+	trie.InsertWithFreq("application", 5)
+	trie.InsertWithFreq("apricot", 20)
+	trie.InsertWithFreq("apt", 8)
+
+	top3 := trie.TopNWordsWithPrefix("ap", 3)
+	fmt.Println("Top 3 for prefix 'ap':", top3)
+
+	top2 := trie.TopNWordsWithPrefix("app", 2)
+	fmt.Println("Top 2 for prefix 'app':", top2)
+
+	top2 = trie.TopNWordsWithPrefix("apr", 2)
+	fmt.Println("Top 2 for prefix 'apr':", top2)
+
+	top1 := trie.TopNWordsWithPrefix("banana", 1)
+	fmt.Println("Top 1 for prefix 'banana':", top1)
+}

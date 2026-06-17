@@ -1,0 +1,44 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+)
+
+func wordCount(s string) map[string]int {
+	words := strings.Fields(s)
+	countmap := make(map[string]int)
+	for _, word := range words {
+		countmap[word] += 1
+	}
+	return countmap
+}
+
+func mergeMaps(m1, m2 map[string]int) map[string]int {
+	m3 := make(map[string]int)
+	for k, v := range m1 {
+
+		m3[k] += v
+	}
+	for k, v := range m2 {
+		m3[k] += v
+	}
+	return m3
+}
+
+func main() {
+	// 1. 测试单词统计
+	s := "hello golang hello world"
+	counts := wordCount(s)
+	fmt.Println("单词统计结果:")
+	fmt.Printf("输入: %q\n", s)
+	fmt.Printf("输出: %v (预期: map[golang:1 hello:2 world:1])\n", counts)
+
+	// 2. 测试 mergeMaps
+	m1 := map[string]int{"a": 1, "b": 2}
+	m2 := map[string]int{"b": 3, "c": 4}
+	merged := mergeMaps(m1, m2)
+	fmt.Println("\n合并 map 结果:")
+	fmt.Printf("输入: m1=%v, m2=%v\n", m1, m2)
+	fmt.Printf("输出: %v (预期: map[a:1 b:5 c:4])\n", merged)
+}

@@ -1,0 +1,407 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+)
+
+// TaskStatus 任务状态类型
+type TaskStatus int
+
+const (
+	StatusPending TaskStatus = iota
+	StatusInProgress
+	StatusCompleted
+)
+
+func (ts TaskStatus) String() string {
+	switch ts {
+	case StatusPending:
+		return "StatusPending"
+	case StatusInProgress:
+		return "StatusInProgress"
+	case StatusCompleted:
+		return "StatusCompleted"
+	default:
+		return "Unkonwn"
+	}
+}
+
+// Task 表示一个任务
+type Task struct {
+	ID        string
+	Name      string
+	Status    TaskStatus
+	CreatedAt time.Time
+}
+
+// Worker 表示工作线程
+type Worker struct {
+	ID     string
+	Task   *Task
+	Status WorkerStatus
+	mu     sync.RWMutex // 添加互斥锁
+}
+type WorkerStatus int
+
+const (
+	Idle WorkerStatus = iota
+	Busy
+)
+
+func (ws WorkerStatus) String() string {
+	switch ws {
+	case Idle:
+		return "Idle"
+	case Busy:
+		return "Busy"
+	default:
+		return "Unkonwn"
+	}
+}
+
+// TaskExecutor 任务执行接口
+type TaskExecutor interface {
+	Execute(task *Task) error
+}
+
+// SimpleExecutor 简单的任务执行器实现
+type SimpleExecutor struct{}
+
+func (se *SimpleExecutor) Execute(task *Task) error {
+	time.Sleep(1000 * time.Millisecond)
+	// 模拟任务执行
+	return nil
+}
+
+// TaskScheduler 任务调度器
+type TaskScheduler struct {
+	taskQueue  []*Task
+	workerPool []*Worker
+	taskStatus map[string]TaskStatus
+	completed  sync.Map //用于线程安全地存储已完成任务的信息
+	// 通道系统
+	taskChan   chan *Task
+	resultChan chan *Task
+	stopChan   chan struct{}
+
+	// 并发控制
+	mu       sync.RWMutex   // 保护共享数据
+	workerWg sync.WaitGroup // 用于跟踪worker
+	resultWg sync.WaitGroup // 用于跟踪结果处理
+	ctx      context.Context
+	cancel   context.CancelFunc
+	once     sync.Once
+}
+
+// NewTaskScheduler 创建新的任务调度器
+func NewTaskScheduler(workerCount int) *TaskScheduler {
+	ctx, cancel := context.WithCancel(context.Background())
+	// 初始化调度器
+	ts := &TaskScheduler{
+		taskQueue:  make([]*Task, 0),
+		workerPool: make([]*Worker, 0),
+		taskStatus: make(map[string]TaskStatus),
+
+		// 通道系统
+		taskChan:   make(chan *Task, 1000),
+		resultChan: make(chan *Task, 1000),
+		stopChan:   make(chan struct{}),
+
+		ctx:    ctx,
+		cancel: cancel,
+	}
+	//初始化workerpool
+	for i := 0; i < workerCount; i++ {
+		worker := &Worker{
+			ID:     fmt.Sprintf("Worker-%02d", i+1),
+			Status: Idle,
+		}
+		ts.workerPool = append(ts.workerPool, worker)
+	}
+	return ts
+}
+
+// AddTask 添加任务到队列
+func (ts *TaskScheduler) AddTask(task *Task) {
+	// 实现添加逻辑
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	//添加任务队列
+	ts.taskQueue = append(ts.taskQueue, task)
+	//修改任务状态为就绪
+	ts.taskStatus[task.ID] = StatusPending
+}
+
+// Start 启动调度器
+func (ts *TaskScheduler) Start() {
+	// 启动工作线程
+	fmt.Println("*** Start Task scheduler... ***")
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+
+	//启动各worker
+	for i := 0; i < len(ts.workerPool); i++ {
+		worker := ts.workerPool[i]
+		ts.workerWg.Add(1)
+		go func(w *Worker) {
+			defer ts.workerWg.Done()
+			w.workerRun(&SimpleExecutor{}, ts.taskChan, ts.resultChan)
+		}(worker)
+	}
+	// 启动任务分配和结果处理goroutine
+	go ts.assignTasks()
+
+	// 启动结果处理器
+	ts.resultWg.Add(1)
+	go func() {
+		defer ts.resultWg.Done()
+		ts.processResults()
+	}()
+	fmt.Println("*** Task scheduler has started... ***")
+}
+
+// Stop 停止调度器
+func (ts *TaskScheduler) Stop() {
+	// 1.先关闭stopChan停止分配新任务
+	close(ts.stopChan)
+	fmt.Println("close(ts.stopChan)")
+	// 2. 关闭taskChan使worker自然退出
+	close(ts.taskChan)
+	fmt.Println("close(ts.taskChan)")
+	// 3. 等待所有worker完成
+	ts.workerWg.Wait()
+	fmt.Println("all workers stopped")
+
+	// 4. 等待结果处理器处理完剩余结果
+	// 这里可以添加超时机制
+	time.Sleep(100 * time.Millisecond) // 确保最后的结果被处理
+
+	// 5. 关闭resultChan
+	close(ts.resultChan)
+	fmt.Println("closed resultChan")
+
+	// 6. 等待结果处理器退出
+	ts.resultWg.Wait()
+	fmt.Println("result processor stopped")
+
+	fmt.Println("*** Task scheduler stopped gracefully ***")
+	// 清理资源
+	ts.mu.Lock()
+	ts.taskQueue = nil
+	// ts.workerPool = nil
+	ts.taskStatus = nil
+	ts.mu.Unlock()
+}
+
+// assignTasks 分配任务给工作线程
+func (ts *TaskScheduler) assignTasks() {
+	// 从taskQueue获取任务并分配给空闲worker
+	for {
+		select {
+		case <-ts.stopChan:
+			// case <-ts.ctx.Done():
+			fmt.Println("[Scheduler]Task assignment stopped")
+			return
+		default:
+			ts.mu.Lock()
+			// 查找空闲worker
+			var idleWorker *Worker
+			for _, worker := range ts.workerPool {
+				worker.mu.Lock()
+				if worker.Status == Idle {
+					idleWorker = worker
+					worker.mu.Unlock()
+					break
+				}
+				worker.mu.Unlock()
+			}
+			// 如果有空闲worker和待处理任务
+			if idleWorker != nil && len(ts.taskQueue) > 0 {
+				task := ts.taskQueue[0]
+				ts.taskQueue = ts.taskQueue[1:]
+				// 修改任务状态
+				task.Status = StatusInProgress
+				ts.taskStatus[task.ID] = StatusInProgress
+
+				// // 分配任务给worker
+				// idleWorker.mu.Lock()
+				// idleWorker.Task = task
+				// idleWorker.Status = Busy
+				// idleWorker.mu.Unlock()
+
+				// 发送任务到worker的channel
+				ts.taskChan <- task
+				// fmt.Printf("Assigned task %s to worker %s\n",
+				// 	task.ID, idleWorker.ID)
+			}
+
+			ts.mu.Unlock()
+			// 避免忙等待
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+}
+
+// processResults 处理任务结果
+func (ts *TaskScheduler) processResults() {
+	// 从resultChan接收完成的任务并更新状态
+	for task := range ts.resultChan {
+		//修改任务状态为已完成
+		task.Status = StatusCompleted
+		//存储已完成的任务
+		ts.completed.Store(task.ID, task)
+		// fmt.Printf("[Result] Task %s completed\n", task.ID) // 添加完成通知
+	}
+	// channel关闭后自动退出
+	fmt.Println("[Scheduler]result processor exiting")
+}
+
+// workerRun 工作线程执行任务
+func (w *Worker) workerRun(executor TaskExecutor, taskChan <-chan *Task, resultChan chan<- *Task) {
+	defer func() {
+		w.mu.Lock()
+		w.Status = Idle // 确保退出时状态为Idle
+		w.mu.Unlock()
+		fmt.Printf("[Worker] %s stopped\n", w.ID)
+	}()
+	fmt.Printf("[Worker] %s started\n", w.ID)
+
+	for task := range taskChan {
+		w.mu.Lock()
+		w.Task = task
+		w.Status = Busy
+		w.mu.Unlock()
+
+		// fmt.Printf("Worker %s processing task %s\n", w.ID, task.ID)
+		// 执行任务
+		err := executor.Execute(task)
+		if err != nil {
+			fmt.Printf("[Worker %s failed to execute task %s: %v\n", w.ID, task.ID, err)
+		} else {
+			task.Status = StatusCompleted
+			fmt.Printf("[Worker] %s completed task %s\n", w.ID, task.ID)
+			resultChan <- task
+		}
+		// 重置worker状态
+		w.mu.Lock()
+		w.Task = nil
+		w.Status = Idle
+		w.mu.Unlock()
+	}
+}
+
+// GetTaskStatus 获取任务状态
+func (ts *TaskScheduler) GetTaskStatus(taskID string) TaskStatus {
+	// 从map或sync.Map中获取任务状态
+	if _, exists := ts.completed.Load(taskID); exists {
+		return StatusCompleted
+	}
+
+	ts.mu.RLock()
+	defer ts.mu.RUnlock()
+
+	status, exists := ts.taskStatus[taskID]
+	if !exists {
+		return StatusCompleted
+	}
+	return status
+	// return StatusPending
+}
+
+// PrintStats 打印统计信息
+func (ts *TaskScheduler) PrintStats() {
+	fmt.Printf("\n\n*** TaskScheduler Stats: ***\n")
+	ts.mu.RLock()
+	defer ts.mu.RUnlock()
+
+	fmt.Printf("taskQueue len:%d\n", len(ts.taskQueue))
+
+	// 创建worker的快照，避免长时间持有锁
+	workerSnapshots := make([]struct {
+		ID     string
+		Status WorkerStatus
+		Task   string
+	}, len(ts.workerPool))
+
+	// 快速获取worker状态
+	for i, worker := range ts.workerPool {
+		worker.mu.RLock()
+		taskStr := "nil"
+		if worker.Task != nil {
+			taskStr = worker.Task.ID
+		}
+		workerSnapshots[i] = struct {
+			ID     string
+			Status WorkerStatus
+			Task   string
+		}{
+			ID:     worker.ID,
+			Status: worker.Status,
+			Task:   taskStr,
+		}
+		worker.mu.RUnlock() // 立即解锁，不要使用defer
+	}
+
+	// 打印快照
+	for _, ws := range workerSnapshots {
+		fmt.Printf("%s status: %s, task: %s\n", ws.ID, ws.Status, ws.Task)
+	}
+}
+
+func main() {
+	// 初始化调度器，3个工作线程
+	scheduler := NewTaskScheduler(3)
+
+	// 添加一些任务
+	for i := 0; i < 100; i++ {
+		task := &Task{
+			ID:        fmt.Sprintf("Task-%02d", i),
+			Name:      fmt.Sprintf("Sample Task %d", i),
+			Status:    StatusPending,
+			CreatedAt: time.Now(),
+		}
+		scheduler.AddTask(task)
+	}
+
+	// 确保初始化只执行一次
+	scheduler.once.Do(func() {
+		scheduler.Start()
+	})
+
+	// 定时打印状态:每1s
+	ticker := time.NewTicker(1 * time.Second)
+	defer ticker.Stop()
+	go func() {
+		for range ticker.C {
+			scheduler.PrintStats()
+		}
+	}()
+
+	// 等待一段时间让任务执行
+	time.Sleep(10 * time.Second)
+
+	// 停止调度器
+	scheduler.Stop()
+
+	// 打印最终状态
+	fmt.Println("\nFinal status after stop:")
+	scheduler.PrintStats()
+
+	// 检查任务状态
+	// fmt.Println("\n检查任务状态\n")
+	// for i := 0; i < 10; i++ {
+	// 	taskID := fmt.Sprintf("task-%d", i)
+	// 	status := scheduler.GetTaskStatus(taskID)
+	// 	fmt.Printf("Task %s status: %s\n", taskID, status)
+	// }
+
+	// fmt.Println("\n从sync.Map中读取已完成任务\n")
+	// // 从sync.Map中读取已完成任务
+	// scheduler.completed.Range(func(key, value interface{}) bool {
+	// 	fmt.Printf("Completed task: %v\n", key)
+	// 	return true
+	// })
+}

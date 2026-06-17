@@ -1,0 +1,675 @@
+package main
+
+import (
+	"fmt"
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/app"
+	"fyne.io/fyne/v2/canvas"
+	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/data/binding"
+	"fyne.io/fyne/v2/layout"
+	"fyne.io/fyne/v2/widget"
+	"image/color"
+	"math"
+	"math/rand/v2"
+	"strconv"
+	"time"
+)
+
+type TreeNode struct {
+	Val    float64
+	Left   *TreeNode
+	Right  *TreeNode
+	Parent *TreeNode
+}
+
+func (node TreeNode) String() string {
+	return fmt.Sprintf("{Val:%+v}", node.Val)
+}
+
+type BST struct {
+	Root *TreeNode
+	Less func(a, b float64) bool // 比较函数
+}
+
+// NewBST 构造泛型二叉搜索树
+func NewBST(less func(a, b float64) bool) *BST {
+	bst := &BST{
+		Less: less,
+	}
+	return bst
+}
+
+// Insert 插入节点
+func (bst *BST) Insert(curr float64) (*TreeNode, bool) {
+	if _, exists := bst.Search(curr); exists {
+		// 已存在值相等的节点
+		return nil, false
+	}
+	// 树为空
+	if bst.Root == nil {
+		bst.Root = &TreeNode{
+			Val: curr,
+		}
+		return bst.Root, true
+	}
+	// 树不为空
+	curr := bst.Root
+	for {
+		if bst.Less(curr, curr.Val) {
+			// 插入值较小，往左插入
+			// 左树为空则构造节点
+			if curr.Left == nil {
+				curr.Left = &TreeNode{
+					Val:    curr,
+					Parent: curr,
+				}
+				return curr.Left, true
+			}
+			//循环左树
+			curr = curr.Left
+		} else {
+			// 插入值较大，往右插入
+			// 右树为空则构造节点
+			if curr.Right == nil {
+				curr.Right = &TreeNode{
+					Val:    curr,
+					Parent: curr,
+				}
+				return curr.Right, true
+			}
+			//循环右树
+			curr = curr.Right
+		}
+	}
+}
+
+// Search 查找节点
+func (bst *BST) Search(curr float64) (*TreeNode, bool) {
+	// 树为空
+	if bst.Root == nil {
+		return nil, false
+	}
+	// 树不为空
+	curr := bst.Root
+	for curr != nil {
+		if curr.Val == curr {
+			return curr, true
+		} else if bst.Less(curr, curr.Val) {
+			// 查找值较小，往左查找
+			curr = curr.Left
+		} else {
+			// 插入值较大，往右插入
+			curr = curr.Right
+		}
+	}
+	return nil, false
+}
+
+// Delete 删除节点
+func (bst *BST) Delete(curr float64) bool {
+	// 参考 https://zh.wikipedia.org/wiki/%E4%BA%8C%E5%85%83%E6%90%9C%E5%B0%8B%E6%A8%B9#%E5%88%A0%E9%99%A4
+	// 检查要删除的节点机构存在
+	node, ok := bst.Search(curr)
+	if !ok {
+		return false
+	}
+	if node.Left == nil && node.Right == nil {
+		// node是叶子节点
+		bst.shiftNode(node, nil)
+	} else if node.Left != nil && node.Right == nil {
+		// node只有左子树
+		// 用node的左子树替换node
+		bst.shiftNode(node, node.Left)
+	} else if node.Left == nil && node.Right != nil {
+		// node只有右子树
+		// 用node的右子树替换node
+		bst.shiftNode(node, node.Right)
+	} else {
+		// node有左右子树
+		// 随机使用前驱或后继替换
+		ran := rand.Int()%2 == 0
+		if ran {
+			//使用后继替换
+			successor := bst.GetSuccessor(node)
+			if successor.Parent != node {
+				bst.shiftNode(successor, successor.Right)
+				successor.Right = node.Right
+				successor.Right.Parent = successor
+			}
+			bst.shiftNode(node, successor)
+			successor.Left = node.Left
+			successor.Left.Parent = successor
+		} else {
+			//使用前驱替换
+			predecessor := bst.GetPredecessor(node)
+			if predecessor.Parent != node {
+				bst.shiftNode(predecessor, predecessor.Left)
+				predecessor.Left = node.Left
+				predecessor.Left.Parent = predecessor
+			}
+			bst.shiftNode(node, predecessor)
+			predecessor.Right = node.Right
+			predecessor.Right.Parent = predecessor
+
+		}
+	}
+	return true
+}
+
+// shiftNode 删除节点所需的辅助函数,用于把节点u替换成v
+// v可以是空指针,即删除叶子节点u,此时就是u的父节点的left或right置为空
+// 此方法不修改u,v的子节点
+func (bst *BST) shiftNode(u, v *TreeNode) {
+	// 先把u的位置换成v(修改树根或u.parent的child)
+	if u.Parent == nil {
+		// u是根节点
+		bst.Root = v
+	} else if u == u.Parent.Left {
+		u.Parent.Left = v
+	} else {
+		u.Parent.Right = v
+	}
+	if v != nil {
+		// 修改v的parent为原u的parent
+		v.Parent = u.Parent
+	}
+}
+
+// InOrderTraversal 中序遍历
+func (bst *BST) InOrderTraversal() []float64 {
+	result := make([]float64, 0)
+	if bst.Root == nil {
+		return result
+	}
+	var traversalFunc func(node *TreeNode)
+	traversalFunc = func(node *TreeNode) {
+		if node == nil {
+			return
+		}
+		//中序遍历
+		traversalFunc(node.Left)
+		result = append(result, node.Val)
+		traversalFunc(node.Right)
+	}
+	traversalFunc(bst.Root)
+	return result
+}
+
+// PreOrderTraversal 前序遍历
+func (bst *BST) PreOrderTraversal() []float64 {
+	result := make([]float64, 0)
+	if bst.Root == nil {
+		return result
+	}
+	var traversalFunc func(node *TreeNode)
+	traversalFunc = func(node *TreeNode) {
+		if node == nil {
+			return
+		}
+		// 前序遍历
+		result = append(result, node.Val)
+		traversalFunc(node.Left)
+		traversalFunc(node.Right)
+	}
+	traversalFunc(bst.Root)
+	return result
+}
+
+// PostOrderTraversal 后序遍历
+func (bst *BST) PostOrderTraversal() []float64 {
+	result := make([]float64, 0)
+	if bst.Root == nil {
+		return result
+	}
+	var traversalFunc func(node *TreeNode)
+	traversalFunc = func(node *TreeNode) {
+		if node == nil {
+			return
+		}
+		// 后序遍历
+		traversalFunc(node.Left)
+		traversalFunc(node.Right)
+		result = append(result, node.Val)
+	}
+	traversalFunc(bst.Root)
+	return result
+}
+
+// LevelOrderTraversal 层序遍历
+func (bst *BST) LevelOrderTraversal() [][]float64 {
+	// 记录每个节点所在层数
+	type NodeDepth struct {
+		Node  *TreeNode
+		Depth int
+	}
+	nodeQueue := make([]NodeDepth, 0)
+	result := make([][]float64, 0)
+
+	var traversalFunc func(node *TreeNode, currDepth int)
+	traversalFunc = func(node *TreeNode, currDepth int) {
+		if node == nil {
+			return
+		}
+		//记录节点和层数
+		nodeQueue = append(nodeQueue, NodeDepth{Node: node, Depth: currDepth})
+		traversalFunc(node.Left, currDepth+1)
+		traversalFunc(node.Right, currDepth+1)
+	}
+	traversalFunc(bst.Root, 1)
+
+	for _, ele := range nodeQueue {
+		depth := ele.Depth
+		if len(result) < depth {
+			result = append(result, make([]float64, 0))
+		}
+		result[depth-1] = append(result[depth-1], ele.Node.Val)
+	}
+	return result
+}
+
+// GetPredecessor 获取某个节点的前驱
+func (bst *BST) GetPredecessor(node *TreeNode) *TreeNode {
+	if node == nil {
+		return nil
+	}
+	if node.Left != nil {
+		curr := node.Left
+		for curr.Right != nil {
+			curr = curr.Right
+		}
+		return curr
+	}
+	parent := node.Parent
+	for parent != nil && node == parent.Left {
+		node, parent = parent, parent.Parent
+	}
+	return parent
+}
+
+// GetSuccessor 获取某个节点的后继
+func (bst *BST) GetSuccessor(node *TreeNode) *TreeNode {
+	if node == nil {
+		return nil
+	}
+	if node.Right != nil {
+		curr := node.Right
+		for curr.Left != nil {
+			curr = curr.Left
+		}
+		return curr
+	}
+	parent := node.Parent
+	for parent != nil && node == parent.Right {
+		node, parent = parent, parent.Parent
+	}
+	return parent
+}
+
+// Height 树的高度
+func (bst *BST) Height() int {
+	if bst.Root == nil {
+		return 0
+	}
+	maxHeight := 1
+	//dfs记录深度
+	var dfsFunc func(root *TreeNode, currDepth int)
+	dfsFunc = func(root *TreeNode, currDepth int) {
+		if root == nil {
+			return
+		}
+		// leaf node
+		if currDepth > maxHeight {
+			maxHeight = currDepth
+		}
+		dfsFunc(root.Left, currDepth+1)
+		dfsFunc(root.Right, currDepth+1)
+	}
+	dfsFunc(bst.Root, 1)
+	return maxHeight
+}
+
+// CheckTreeLine 检查树的各节点之间的父子连接是否正确
+// 此方法可以检查insert或delete操作是否正确
+func (bst *BST) CheckTreeLine() bool {
+	var checkNode func(*TreeNode) bool
+	checkNode = func(node *TreeNode) bool {
+		if node == nil {
+			return true
+		}
+		left, right := true, true
+		if node.Left != nil {
+			left = node.Left.Parent == node && checkNode(node.Left)
+		}
+		if node.Right != nil {
+			right = node.Right.Parent == node && checkNode(node.Right)
+		}
+		return left && right
+	}
+	return checkNode(bst.Root) || bst.Root.Parent == nil
+}
+
+type TreeVisualizer struct {
+	tree      *BST
+	container *fyne.Container
+}
+
+// 创建树可视化器
+func NewTreeVisualizer(tree *BST) *TreeVisualizer {
+	return &TreeVisualizer{
+		tree:      tree,
+		container: container.NewWithoutLayout(),
+	}
+}
+
+// 绘制树
+func (v *TreeVisualizer) DrawTree() {
+	v.container.RemoveAll()
+	if v.tree.Root == nil {
+		return
+	}
+
+	// 计算节点位置
+	nodePositions := make(map[*TreeNode]fyne.Position)
+	v.calculatePositions(v.tree.Root, 1, 1, nodePositions)
+
+	// 先画连接线
+	for node, pos := range nodePositions {
+		if node.Parent != nil {
+			if parentPos, ok := nodePositions[node.Parent]; ok {
+				v.drawLine(pos, parentPos, node.Parent.Val)
+			}
+		}
+		if node.Left != nil {
+			if leftPos, ok := nodePositions[node.Left]; ok {
+				v.drawLine(pos, leftPos, node.Left.Val)
+			}
+		}
+		if node.Right != nil {
+			if rightPos, ok := nodePositions[node.Right]; ok {
+				v.drawLine(pos, rightPos, node.Right.Val)
+			}
+		}
+	}
+
+	// 再画节点
+	for node, pos := range nodePositions {
+		v.drawNode(pos, node.Val)
+	}
+}
+
+// 计算节点位置
+func (v *TreeVisualizer) calculatePositions(node *TreeNode, level, column int, positions map[*TreeNode]fyne.Position) {
+	if node == nil {
+		return
+	}
+	x := float32(float64(2*column-1)/math.Pow(2.0, float64(level))) * 1000 //(2*column-1)/pow(2,level) *windowWidth
+	y := float32(level*50) * float32(2*math.Pow(math.E, math.Pow(-math.E, float64(-level))))
+	//y := float32(level*50) * float32(2/(1+math.Pow(math.E, float64(-2*(level-6)))))
+	positions[node] = fyne.NewPos(x, y)
+	// 递归计算子节点位置
+	v.calculatePositions(node.Left, level+1, 2*column-1, positions)
+	v.calculatePositions(node.Right, level+1, 2*column, positions)
+}
+
+// 绘制节点
+func (v *TreeVisualizer) drawNode(pos fyne.Position, curr float64) {
+	// 绘制圆形节点
+	circle := canvas.NewCircle(color.RGBA{R: 203, G: 238, B: 250, A: 255})
+	circle.Resize(fyne.NewSize(50, 50))
+	circle.Move(fyne.NewPos(pos.X-25, pos.Y-25))
+
+	// 绘制节点值
+	text := canvas.NewText(strconv.FormatFloat(curr, 'f', -1, 64), color.Black)
+	text.TextSize = 16
+	text.Alignment = fyne.TextAlignCenter
+	text.TextStyle = fyne.TextStyle{Bold: true}
+	text.Move(fyne.NewPos(pos.X-5, pos.Y-10))
+
+	v.container.Add(circle)
+	v.container.Add(text)
+}
+
+// 绘制连接线
+func (v *TreeVisualizer) drawLine(from, to fyne.Position, curr float64) {
+	// 计算方向向量
+	dx := to.X - from.X
+	dy := to.Y - from.Y
+	distance := float32(math.Sqrt(float64(dx*dx + dy*dy)))
+
+	// 归一化
+	ux := dx / distance
+	uy := dy / distance
+
+	// 起点偏移 (圆边界)
+	startX := from.X + ux*25
+	startY := from.Y + uy*25
+
+	// 终点偏移 (圆边界)
+	endX := to.X - ux*25
+	endY := to.Y - uy*25
+
+	// 绘制线
+	line := canvas.NewLine(color.Gray{100})
+	line.StrokeWidth = 2
+	line.Position1 = fyne.NewPos(startX, startY)
+	line.Position2 = fyne.NewPos(endX, endY)
+	v.container.Add(line)
+
+	// 绘制箭头
+	arrowSize := float32(10)
+	angle := float32(math.Atan2(float64(dy), float64(dx)))
+
+	// 箭头左侧点
+	arrowX1 := endX - arrowSize*float32(math.Cos(float64(angle-math.Pi/6)))
+	arrowY1 := endY - arrowSize*float32(math.Sin(float64(angle-math.Pi/6)))
+
+	// 箭头右侧点
+	arrowX2 := endX - arrowSize*float32(math.Cos(float64(angle+math.Pi/6)))
+	arrowY2 := endY - arrowSize*float32(math.Sin(float64(angle+math.Pi/6)))
+
+	arrow := canvas.NewLine(color.Gray{100})
+	arrow.StrokeWidth = 2
+	arrow.Position1 = fyne.NewPos(endX, endY)
+	arrow.Position2 = fyne.NewPos(arrowX1, arrowY1)
+	v.container.Add(arrow)
+
+	arrow2 := canvas.NewLine(color.Gray{100})
+	arrow2.StrokeWidth = 2
+	arrow2.Position1 = fyne.NewPos(endX, endY)
+	arrow2.Position2 = fyne.NewPos(arrowX2, arrowY2)
+	v.container.Add(arrow2)
+}
+
+// 主函数
+func main() {
+	// 创建应用和窗口
+	myApp := app.New()
+	myWindow := myApp.NewWindow("二叉树可视化工具")
+	myWindow.Resize(fyne.NewSize(1200, 600))
+
+	// 创建二叉树
+	tree := NewBST(func(a, b float64) bool { return a < b })
+
+	for i := 1; i < 4; i++ {
+		colNum := int(math.Pow(2, float64(i-1)))
+		for j := 1; j <= colNum; j++ {
+			num := float64(2*j-1) / math.Pow(2.0, float64(i)) * 1000
+			tree.Insert(num)
+			fmt.Printf("level:%d, colnum:%d, insertNum:%.2f\n", i, j, num)
+		}
+	}
+	// 创建树可视化器
+	visualizer := NewTreeVisualizer(tree)
+	visualizer.DrawTree()
+
+	// 创建滚动容器用于树显示
+	scrollContainer := container.NewScroll(visualizer.container)
+	scrollContainer.SetMinSize(fyne.NewSize(1000, 500))
+
+	// 创建控件
+	valueEntry := widget.NewEntry()
+	valueEntry.SetPlaceHolder("输入节点值")
+
+	valueBinding := binding.NewString()
+	valueEntry.Bind(valueBinding)
+
+	// 节点列表
+	nodeValues := make([]float64, 0)
+	nodeList := widget.NewList(
+		func() int {
+			return len(nodeValues)
+		},
+		func() fyne.CanvasObject { return widget.NewLabel("") },
+		func(id widget.ListItemID, obj fyne.CanvasObject) {
+			obj.(*widget.Label).SetText(fmt.Sprintf("节点: %d", nodeValues[id]))
+		},
+	)
+
+	// 更新节点列表函数
+	updateNodeList := func() {
+		// 收集所有节点值
+		//var nodeValues []float64
+		var collectNodes func(*TreeNode)
+		collectNodes = func(node *TreeNode) {
+			if node == nil {
+				return
+			}
+			nodeValues = append(nodeValues, node.Val)
+			collectNodes(node.Left)
+			collectNodes(node.Right)
+		}
+		nodeValues = make([]float64, 0)
+		collectNodes(tree.Root)
+		// 更新列表
+		//nodeList = widget.NewList(
+		//	func() int {
+		//		fmt.Println("update length")
+		//		return len(nodeValues)
+		//	},
+		//	func() fyne.CanvasObject { return widget.NewLabel("") },
+		//	func(id widget.ListItemID, obj fyne.CanvasObject) {
+		//		obj.(*widget.Label).SetText(fmt.Sprintf("节点: %d", nodeValues[id]))
+		//	},
+		//)
+
+		// 刷新列表显示
+		nodeList.Refresh()
+	}
+
+	// 插入按钮
+	insertBtn := widget.NewButton("插入节点", func() {
+		if valueEntry.Text == "" {
+			return
+		}
+		curr, err := strconv.ParseFloat(valueEntry.Text, 64)
+		if err != nil {
+			return
+		}
+		if _, ok := tree.Insert(curr); ok {
+			visualizer.DrawTree()
+			updateNodeList()
+			scrollContainer.Refresh()
+		}
+	})
+
+	// 删除按钮
+	deleteBtn := widget.NewButton("删除节点", func() {
+		if valueEntry.Text == "" {
+			return
+		}
+		curr, err := strconv.ParseFloat(valueEntry.Text, 64)
+		if err != nil {
+			return
+		}
+		if tree.Delete(curr) {
+			visualizer.DrawTree()
+			updateNodeList()
+			scrollContainer.Refresh()
+		}
+	})
+
+	// 树检查结果
+	checkResult := widget.NewLabel("树结构: 有效")
+	checkResult.TextStyle = fyne.TextStyle{Bold: true}
+
+	// 更新检查结果函数
+	updateCheckResult := func() {
+		if tree.CheckTreeLine() {
+			checkResult.SetText("树结构: 有效")
+			//checkResult.Color = color.RGBA{R: 0, G: 180, B: 0, A: 255}
+		} else {
+			checkResult.SetText("树结构: 无效")
+			//checkResult.Color = color.RGBA{R: 220, G: 0, B: 0, A: 255}
+		}
+		checkResult.Refresh()
+	}
+
+	// 检查按钮
+	checkBtn := widget.NewButton("检查树结构", updateCheckResult)
+
+	// 控制面板
+	controlPanel := container.NewVBox(
+		widget.NewLabel("节点操作"),
+		valueEntry,
+		container.NewHBox(insertBtn, deleteBtn),
+		widget.NewSeparator(),
+		widget.NewLabel("节点列表"),
+		nodeList,
+		widget.NewSeparator(),
+		layout.NewSpacer(),
+		container.NewHBox(checkBtn, checkResult),
+	)
+	controlPanel.Resize(fyne.NewSize(200, 500))
+
+	// 主布局
+	mainContainer := container.NewBorder(
+		nil,
+		nil,
+		controlPanel,
+		nil,
+		scrollContainer,
+	)
+
+	// 设置窗口内容
+	myWindow.SetContent(mainContainer)
+
+	fyne.CurrentApp().Lifecycle().SetOnStarted(func() {
+		go func() {
+			insertTicker := time.NewTicker(2 * time.Second)
+			time.Sleep(time.Second * 1)
+			deleteTicker := time.NewTicker(2 * time.Second) // 错开时间
+			for {
+				select {
+				case <-insertTicker.C:
+					randF := math.Round(rand.Float64()*100000) / 100 // 保留2位小数
+					fyne.Do(func() {
+						tree.Insert(randF)
+						visualizer.DrawTree()
+						updateNodeList()
+						scrollContainer.Refresh()
+						fmt.Printf("Inserted: %.2f\n", randF)
+					})
+
+				case <-deleteTicker.C:
+					if tree.Root != nil {
+						vals := tree.InOrderTraversal()
+						randF := vals[rand.Int()%len(vals)]
+						fyne.Do(func() {
+							tree.Delete(randF)
+							visualizer.DrawTree()
+							updateNodeList()
+							scrollContainer.Refresh()
+							fmt.Printf("Deleted: %.2f\n", randF)
+						})
+
+					}
+				}
+			}
+		}()
+
+	})
+
+	// 运行应用
+	myWindow.ShowAndRun()
+}

@@ -1,0 +1,439 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"math/rand"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Stock 股票信息
+type Stock struct {
+	Symbol       string    // 股票代码
+	Current      float64   // 当前价格
+	Open         float64   // 今日开盘价
+	Close        float64   // 昨日收盘价
+	High         float64   // 当日最高价
+	Low          float64   // 当日最低价
+	Volume       int64     // 成交量（股）
+	Amount       float64   // 成交额（元）
+	Change       float64   // 涨跌幅百分比 0.01 -> 1%
+	ChangeAmount float64   // 涨跌额
+	UpdatedAt    time.Time // 最后更新时间
+
+	// 日内分时数据（可选）
+	timeSeries []PriceTick // 当日分时数据点
+	mu         sync.RWMutex
+}
+
+func NewStock(symbol string) *Stock {
+	stock := &Stock{Symbol: symbol,
+		//Current:      0,
+		//Open:         0,
+		//Close:        0,
+		//High:         0,
+		Low: math.MaxFloat64,
+		//Volume:       0,
+		//Amount:       0,
+		//Change:       0,
+		//ChangeAmount: 0,
+		//UpdatedAt:    time.Now(),
+		timeSeries: make([]PriceTick, 0),
+	}
+	return stock
+}
+
+// UpdatePrice 更新价格数据（需处理高低价逻辑）
+func (s *Stock) UpdatePrice(newPrice float64, volume int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// 1. 检查是否当日首次更新（设置开盘价）
+	if s.Open == 0 {
+		s.Open = newPrice
+	}
+	if s.Current == 0 {
+		s.Current = newPrice
+	}
+	// 2. 比较更新最高/最低价
+	if newPrice > s.High {
+		s.High = newPrice
+	}
+	if newPrice < s.Low {
+		s.Low = newPrice
+	}
+	// 3. 计算涨跌额和涨跌幅
+	s.ChangeAmount = newPrice - s.Current
+	s.Change = s.ChangeAmount / s.Current
+	s.Current = newPrice
+
+	// 4. 更新成交量和成交额
+	s.Volume += volume
+	s.Amount += s.Current * float64(volume)
+	// 5. 记录分时数据（可选）
+	pt := PriceTick{
+		Price:     newPrice,
+		Volume:    volume,
+		Timestamp: time.Now(),
+	}
+	s.timeSeries = append(s.timeSeries, pt)
+	return nil
+}
+
+// GetDayChart 获取当日分时数据
+func (s *Stock) GetDayChart() []PriceTick {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	// 返回分时数据切片（需加锁）
+	return s.timeSeries
+}
+func (s *Stock) String() string {
+	str := fmt.Sprintf("{Stock %s, Current:%.2f, Open:%.2f, Close:%.2f, High:%.2f, Low:%.2f, Volume:%d}",
+		s.Symbol, s.Current, s.Open, s.Close, s.High, s.Low, s.Volume)
+	return str
+}
+
+// PriceTick 分时数据点
+type PriceTick struct {
+	Price     float64
+	Volume    int64
+	Timestamp time.Time
+}
+
+// PriceAlert 价格报警规则
+type PriceAlert struct {
+	Symbol      string
+	TargetPrice float64
+	Condition   string // ">=", "<=", etc.
+}
+
+// PriceFetcher 价格获取接口
+type PriceFetcher interface {
+	FetchPrice(symbol string) (float64, error)
+}
+
+// EnhancedFetcher 增强版价格获取接口
+type EnhancedFetcher interface {
+	PriceFetcher
+	FetchDailyData(symbol string) (open, close, high, low float64, volume int64, err error)
+	FetchHistory(symbol string, days int) ([]HistoricalData, error)
+}
+
+// StockMonitor 股票监控器
+type StockMonitor struct {
+	stocks     []*Stock
+	alerts     []*PriceAlert
+	priceData  map[string]*Stock
+	history    sync.Map // 存储历史数据
+	fetcher    PriceFetcher
+	updateChan chan *Stock
+	alertChan  chan *PriceAlert
+	stopChan   chan struct{}
+	mu         sync.RWMutex
+}
+
+// NewStockMonitor 创建新的监控器
+func NewStockMonitor(fetcher PriceFetcher) *StockMonitor {
+	sm := &StockMonitor{
+		stocks:    make([]*Stock, 0),
+		alerts:    make([]*PriceAlert, 0),
+		priceData: make(map[string]*Stock),
+		//history:    sync.Map{},
+		fetcher:    fetcher,
+		updateChan: make(chan *Stock, 1000),
+		alertChan:  make(chan *PriceAlert, 1000),
+		stopChan:   make(chan struct{}),
+	}
+	return sm
+}
+
+// AddStock 添加监控股票
+func (sm *StockMonitor) AddStock(symbol string) error {
+	stock, exists := sm.GetStockBySymbol(symbol)
+	if exists {
+		return errors.New("symbol already exists")
+	}
+	//add stock
+	stock = NewStock(symbol)
+	sm.mu.Lock()
+	sm.stocks = append(sm.stocks, stock)
+	sm.priceData[symbol] = stock
+	sm.history.Store(symbol, make([]*HistoricalData, 0))
+	// write stock in updateChan
+	sm.updateChan <- stock
+	sm.mu.Unlock()
+	return nil
+}
+
+// RemoveStock 移除监控股票
+func (sm *StockMonitor) RemoveStock(symbol string) error {
+	sm.mu.RLock()
+	var targetIDx = -1
+	for i, stock := range sm.stocks {
+		if stock.Symbol == symbol {
+			sm.mu.RUnlock()
+			targetIDx = i
+			break
+		}
+	}
+	if targetIDx == -1 {
+		sm.mu.RUnlock()
+		return errors.New("symbol does not exist")
+	}
+	//移除股票
+	sm.mu.Lock()
+	sm.stocks = append(sm.stocks[:targetIDx], sm.stocks[targetIDx+1:]...)
+	delete(sm.priceData, symbol)
+	sm.history.Delete(symbol)
+	sm.mu.Unlock()
+	return nil
+}
+
+// AddAlert 添加报警规则
+func (sm *StockMonitor) AddAlert(alert *PriceAlert) error {
+	//check PriceAlert legal
+	legal := sm.checkPriceAlertLegal(*alert)
+	if legal != nil {
+		return legal
+	}
+	//添加股票
+	sm.mu.Lock()
+	sm.alerts = append(sm.alerts, alert)
+	sm.alertChan <- alert
+	sm.mu.Unlock()
+	return nil
+}
+
+// Start 启动监控
+func (sm *StockMonitor) Start() {
+	go sm.updatePrices()
+	go sm.checkAlerts()
+}
+
+// Stop 停止监控
+func (sm *StockMonitor) Stop() {
+	// notice stopChan
+	sm.stopChan <- struct{}{}
+}
+
+// GetDailySummary  获取当日关键指标
+func (sm *StockMonitor) GetDailySummary(symbol string) (open, close, high, low float64, err error) {
+	return
+}
+
+// GetVolumeAnalysis 计算成交量分析（与均量对比）
+func (sm *StockMonitor) GetVolumeAnalysis(symbol string) (avgVolume int64, todayVolume int64, ratio float64) {
+	return
+}
+
+// AddThresholdAlert 新增阈值报警（支持绝对值或百分比）
+func (sm *StockMonitor) AddThresholdAlert(symbol string, condition string, value float64, isPercent bool) error {
+	// 例如：跌破5日均线、成交量突破200%等
+	return nil
+}
+
+// CalculateMA 计算移动平均线（MA5、MA10等）
+func (sm *StockMonitor) CalculateMA(symbol string, window int) (float64, error) {
+	//
+	return 0, nil
+}
+
+// DetectAbnormalVolume 检测成交量异常（与过去N日平均对比）
+func (sm *StockMonitor) DetectAbnormalVolume(symbol string) (bool, float64) {
+	// 检测成交量异常（与过去N日平均对比）
+	return false, 0
+}
+
+// PrintStat 打印当前监控数据
+func (sm *StockMonitor) PrintStat() {
+	var sb strings.Builder
+	sb.WriteString("\n*********** StockMonitor Stats ***********\n")
+
+	sm.mu.RLock()
+	stockNum := len(sm.stocks)
+	sb.WriteString(fmt.Sprintf("*** len(sm.stocks): %d \n", stockNum))
+	alertNum := len(sm.alerts)
+	sb.WriteString(fmt.Sprintf("*** len(sm.alerts): %d \n", alertNum))
+
+	sm.mu.RLock()
+	for symbol, stock := range sm.priceData {
+		str := fmt.Sprintf("***股票:%s, 当前价格:%.2f, 涨跌幅:%.2f%%, 更新时间:%s\n", symbol, stock.Current, stock.Change*100, stock.UpdatedAt.Format("2006-01-02 15:04:05 Z07"))
+		sb.WriteString(str)
+
+		sb.WriteString("*** 最近5个分时数据点:[")
+		stock.mu.Lock()
+		l := len(stock.timeSeries)
+		for i := max(0, l-5); i < l; i++ { //只输出最后5个分时数据点
+			pt := stock.timeSeries[i]
+			str = fmt.Sprintf("{p:%.2f, v:%d, time:%s}, ",
+				pt.Price, pt.Volume, pt.Timestamp.Format("15:04:05"))
+			sb.WriteString(str)
+		}
+		stock.mu.Unlock()
+		sb.WriteString("]\n")
+
+	}
+	sm.mu.RUnlock()
+
+	sb.WriteString("***********\n====历史价格:\n")
+
+	sm.history.Range(func(symbol, hisDatas interface{}) bool {
+		sb.WriteString(fmt.Sprintf("== 股票:%s, 历史价格:[", symbol))
+		for _, hisData := range hisDatas.([]*HistoricalData) {
+			sb.WriteString(fmt.Sprintf("%+v, ", hisData))
+		}
+		sb.WriteString("]\n")
+		return true
+	})
+	sb.WriteString("*********** StockMonitor Stats ***********\n\n")
+	fmt.Print(sb.String())
+}
+
+// updatePrices 更新股票价格
+func (sm *StockMonitor) updatePrices() {
+	for {
+		select {
+		case <-sm.stopChan:
+			return
+		case stock := <-sm.updateChan:
+			symbol := stock.Symbol
+			// stock被移除了，不需要做后续操作
+			if _, exists := sm.GetStockBySymbol(symbol); !exists {
+				continue
+			}
+			newPrice, _ := sm.fetcher.FetchPrice(symbol)
+			_ = stock.UpdatePrice(newPrice, 1)
+			sm.updateChan <- stock
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+}
+
+// checkAlerts 检查报警规则
+func (sm *StockMonitor) checkAlerts() {
+	shouldAlert := func(price, target float64, condition string) bool {
+		if condition == ">=" {
+			return price >= target
+		} else if condition == ">" {
+			return price > target
+		} else if condition == "<=" {
+			return price <= target
+		} else if condition == "<" {
+			return price < target
+		} else if condition == "=" {
+			return price == target
+		}
+		return false
+	}
+
+	for {
+		select {
+		case <-sm.stopChan:
+			return
+		case alert := <-sm.alertChan:
+			symbol := alert.Symbol
+			stock, exists := sm.GetStockBySymbol(symbol)
+			if !exists { // stock被移除了，不需要做后续操作
+				continue
+			}
+			price := stock.Current
+			target := alert.TargetPrice
+			condition := alert.Condition
+			if shouldAlert(price, target, condition) {
+				fmt.Printf("[Alert]stock %s price is %.2f, your target is %s %.2f\n", symbol, price, condition, target)
+			}
+			// 放入通道,循环
+			sm.alertChan <- alert
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+}
+
+// checkPriceAlertLegal 检查价格报警规则是否合法
+func (sm *StockMonitor) checkPriceAlertLegal(alert PriceAlert) error {
+	//1.check Symbol exist
+	_, exists := sm.GetStockBySymbol(alert.Symbol)
+	if !exists {
+		return errors.New("symbol does not exist")
+	}
+	//2.check TargetPrice
+	if alert.TargetPrice < 0 {
+		return errors.New("alert target price should be greater than 0")
+	}
+	//3.check Condition
+	condition := alert.Condition
+	if condition != ">=" && condition != ">" && condition != "<=" && condition != "<" && condition != "=" {
+		return errors.New("condition does not match, need between '>=', '>', '<=' '<', '='")
+	}
+	return nil
+}
+
+func (sm *StockMonitor) GetStockBySymbol(symbol string) (*Stock, bool) {
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	stock, exist := sm.priceData[symbol]
+	return stock, exist
+}
+
+// MockFetcher 模拟价格获取器
+type MockFetcher struct {
+	mockData map[string]float64 // key:symbol, initVal:initPrice
+}
+
+// HistoricalData 历史数据
+type HistoricalData struct {
+	Date   time.Time
+	Open   float64
+	Close  float64
+	High   float64
+	Low    float64
+	Volume int64
+}
+
+func (d HistoricalData) String() string {
+	str := fmt.Sprintf("{Data:%s, Open:%.2f, Close:%.2f, High:%.2f, Low:%.2f, Volume:%d}",
+		d.Date.Format("2006-01-02"), d.Open, d.Close, d.High, d.Low, d.Volume)
+	return str
+}
+
+func (mf *MockFetcher) FetchPrice(symbol string) (float64, error) {
+	price, _ := mf.mockData[symbol]
+	// -1% <= change < 1%  || -0.01 <= change < 0.01
+	change := (rand.Float64() - 0.5) / 50
+	// update price
+	price = price * (1 + change)
+	mf.mockData[symbol] = price
+	return price, nil
+}
+
+func main() {
+	// 创建监控器
+	fetcher := &MockFetcher{}
+	monitor := NewStockMonitor(fetcher)
+
+	fetcher.mockData = make(map[string]float64)
+	fetcher.mockData["AAPL"] = 150
+	fetcher.mockData["GOOGL"] = 2500
+	fetcher.mockData["MSFT"] = 20
+
+	// 添加监控股票
+	_ = monitor.AddStock("AAPL")
+	_ = monitor.AddStock("GOOGL")
+	_ = monitor.AddStock("MSFT")
+
+	// 添加报警规则
+	_ = monitor.AddAlert(&PriceAlert{Symbol: "AAPL", TargetPrice: 151.0, Condition: ">="})
+	_ = monitor.AddAlert(&PriceAlert{Symbol: "GOOGL", TargetPrice: 2499.0, Condition: "<="})
+
+	// 启动监控
+	monitor.PrintStat()
+	monitor.Start()
+
+	// 模拟运行一段时间
+	time.Sleep(30 * time.Second)
+	monitor.PrintStat()
+	// 停止监控
+	monitor.Stop()
+}

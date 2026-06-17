@@ -1,0 +1,109 @@
+package main
+
+import "fmt"
+
+type Node struct {
+	Value int
+	Next  *Node
+}
+
+func append(head *Node, value int) *Node {
+	newNode := &Node{value, nil}
+	if head == nil {
+		// 考虑空链表
+		return newNode
+	}
+
+	current := head
+	for current.Next != nil {
+		current = current.Next
+	}
+	current.Next = newNode
+
+	return head
+}
+
+func printList(head *Node) {
+	for current := head; current != nil; current = current.Next {
+		fmt.Printf("%d -> ", current.Value)
+	}
+	fmt.Println("nil")
+}
+
+func main() {
+	// 1. 基础功能测试
+	fmt.Println("=== 基础链表测试 ===")
+	var head *Node
+
+	// 测试空链表
+	fmt.Print("空链表: ")
+	printList(head) // 预期: nil
+
+	// 追加节点
+	head = append(head, 1)
+	head = append(head, 2)
+	head = append(head, 3)
+
+	fmt.Print("追加1->2->3后: ")
+	printList(head) // 预期: 1 -> 2 -> 3 -> nil
+
+	// 2. 连续追加测试
+	fmt.Println("\n=== 连续追加测试 ===")
+	for i := 4; i <= 6; i++ {
+		head = append(head, i)
+		fmt.Printf("追加%d后: ", i)
+		printList(head)
+	}
+	/* 预期输出:
+	追加4后: 1 -> 2 -> 3 -> 4 -> nil
+	追加5后: 1 -> 2 -> 3 -> 4 -> 5 -> nil
+	追加6后: 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> nil
+	*/
+
+	// 3. 边界测试
+	fmt.Println("\n=== 边界测试 ===")
+	// 测试单节点链表
+	singleNode := &Node{Value: 100}
+	fmt.Print("单节点链表: ")
+	printList(singleNode) // 预期: 100 -> nil
+
+	// 测试大容量追加
+	var massHead *Node
+	fmt.Println("大容量追加测试（追加1万个节点）...")
+	for i := 0; i < 10000; i++ {
+		massHead = append(massHead, i)
+	}
+	fmt.Println("完成！链表长度验证（打印头尾5个节点）:")
+
+	// 打印前5个节点
+	current := massHead
+	fmt.Print("前5节点: ")
+	for i := 0; i < 5 && current != nil; i++ {
+		fmt.Printf("%d -> ", current.Value)
+		current = current.Next
+	}
+	fmt.Println("...")
+
+	// 打印最后5个节点（需要遍历到末尾）
+	if massHead != nil {
+		var tail *Node
+		count := 0
+		current = massHead
+		for current != nil {
+			if count >= 9995 {
+				if tail == nil {
+					tail = current
+				}
+			}
+			current = current.Next
+			count++
+		}
+
+		fmt.Print("末5节点: ... -> ")
+		for tail != nil {
+			fmt.Printf("%d -> ", tail.Value)
+			tail = tail.Next
+		}
+		fmt.Println("nil")
+	}
+}

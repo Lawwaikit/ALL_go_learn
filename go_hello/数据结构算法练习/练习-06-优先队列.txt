@@ -1,0 +1,101 @@
+package main
+
+import "fmt"
+
+type Item struct {
+	Value    string
+	Priority int // 数字越小，优先级越高
+}
+type PriorityQueue struct {
+	items []Item
+}
+
+func NewPriorityQueue() *PriorityQueue {
+	return &PriorityQueue{
+		items: make([]Item, 0),
+	}
+}
+
+func (q *PriorityQueue) Enqueue(value string, priority int) {
+	item := Item{
+		Value:    value,
+		Priority: priority,
+	}
+	q.items = append(q.items, item)
+	q.heapifyUp(len(q.items) - 1)
+}
+
+func (q *PriorityQueue) Dequeue() (Item, bool) {
+	if len(q.items) == 0 {
+		return Item{}, false
+	}
+	result := q.items[0]
+	lastItem := q.items[len(q.items)-1]
+	q.items[0] = lastItem
+	q.items = q.items[:len(q.items)-1]
+	q.heapifyDown(0)
+	return result, true
+}
+
+func (q *PriorityQueue) Peek() (Item, bool) {
+	if len(q.items) == 0 {
+		return Item{}, false
+	}
+	return q.items[0], true
+}
+
+func (q *PriorityQueue) Size() int {
+	return len(q.items)
+}
+
+func (q *PriorityQueue) IsEmpty() bool {
+	return len(q.items) == 0
+}
+
+func (q *PriorityQueue) heapifyUp(index int) {
+	for index > 0 {
+		parIdx := (index - 1) / 2
+		if q.items[parIdx].Priority <= q.items[index].Priority {
+			break
+		}
+		q.items[parIdx], q.items[index] = q.items[index], q.items[parIdx]
+		index = parIdx
+	}
+}
+
+func (q *PriorityQueue) heapifyDown(index int) {
+	for {
+		leftIdx := 2*index + 1
+		rightIdx := 2*index + 2
+		smallestIdx := index
+
+		if leftIdx < len(q.items) && q.items[leftIdx].Priority < q.items[index].Priority {
+			smallestIdx = leftIdx
+		}
+		if rightIdx < len(q.items) && q.items[rightIdx].Priority < q.items[index].Priority {
+			smallestIdx = rightIdx
+		}
+		if smallestIdx == index {
+			break
+		}
+		q.items[smallestIdx], q.items[index] = q.items[index], q.items[smallestIdx]
+		index = smallestIdx
+	}
+}
+func main() {
+	pq := &PriorityQueue{}
+
+	pq.Enqueue("吃饭", 3)
+	pq.Enqueue("写代码", 1)
+	pq.Enqueue("锻炼", 2)
+
+	fmt.Println("当前队列大小:", pq.Size())
+
+	item, _ := pq.Peek()
+	fmt.Println("当前优先级最高任务:", item.Value) // 应该是 "写代码"
+
+	for !pq.IsEmpty() {
+		task, _ := pq.Dequeue()
+		fmt.Println("处理任务:", task.Value)
+	}
+}

@@ -1,0 +1,135 @@
+package main
+
+import "fmt"
+
+/*| 方法名                            | 功能          |
+| ------------------------------ | ----------- |
+| `Put(key string, value any)` | 添加或更新键值对    |
+| `Get(key string) (any, bool)`  | 根据 key 获取值  |
+| `Delete(key string) bool`      | 删除 key      |
+| `Keys() []string`              | 返回所有 key    |
+| `Size() int`                   | 返回哈希表中键值对个数 |*/
+
+const bucketCount = 16
+
+type (
+	HashMapInterface interface {
+		Put(key string, value any)
+		Get(key string) (any, bool)
+		Delete(key string) bool
+		Keys() []string
+		Size() int
+	}
+	Entry struct {
+		Key   string
+		Value any
+		Next  *Entry // 处理冲突:链表
+	}
+	HashMap struct {
+		buckets []*Entry
+		size    int
+	}
+)
+
+func NewHashMap() *HashMap {
+	return &HashMap{
+		buckets: make([]*Entry, bucketCount),
+	}
+}
+
+func (h *HashMap) hash(key string) int {
+	hash := 0
+	for _, c := range key {
+		hash = (hash*31 + int(c)) % bucketCount
+	}
+	return hash
+}
+
+func (h *HashMap) Put(key string, value any) {
+	hash := h.hash(key)
+	head := h.buckets[hash]
+	// update since
+	for curr := head; curr != nil; curr = curr.Next {
+		if curr.Key == key {
+			curr.Value = value
+			return
+		}
+	}
+	//not found, add since
+	entry := &Entry{
+		Key:   key,
+		Value: value,
+		Next:  head,
+	}
+	h.buckets[hash] = entry
+	h.size++
+}
+
+func (h *HashMap) Get(key string) (any, bool) {
+	hash := h.hash(key)
+	head := h.buckets[hash]
+	// update since
+	for curr := head; curr != nil; curr = curr.Next {
+		if curr.Key == key {
+			return curr.Value, true
+		}
+	}
+	return nil, false
+}
+
+func (h *HashMap) Delete(key string) bool {
+	hash := h.hash(key)
+	head := h.buckets[hash]
+	// delete linkedList head
+	if head.Key == key {
+		h.buckets[hash] = h.buckets[hash].Next
+		h.size--
+		return true
+	} else {
+		for curr := head; curr != nil && curr.Next != nil; curr = curr.Next {
+			if curr.Next.Key == key {
+				curr.Next = curr.Next.Next
+				h.size--
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (h *HashMap) Keys() []string {
+	keys := make([]string, 0)
+	for _, bucket := range h.buckets {
+		for curr := bucket; curr != nil; curr = curr.Next {
+			keys = append(keys, curr.Key)
+		}
+	}
+	return keys
+}
+
+func (h *HashMap) Size() int {
+	return h.size
+}
+
+func main() {
+	hm := NewHashMap()
+
+	hm.Put("name", "小明")
+	hm.Put("age", 25)
+	hm.Put("job", "程序员")
+
+	curr, ok := hm.Get("name")
+	fmt.Println("name:", curr, ok) // 小明 true
+
+	hm.Put("age", 26)
+	curr, _ = hm.Get("age")
+	fmt.Println("updated age:", curr) // 26
+
+	fmt.Println("keys:", hm.Keys()) // [name age job]
+	fmt.Println("size:", hm.Size()) // 3
+
+	hm.Delete("job")
+	fmt.Println("deleted 'job'")
+	fmt.Println("keys:", hm.Keys()) // [name age]
+	fmt.Println("size:", hm.Size()) // 2
+}

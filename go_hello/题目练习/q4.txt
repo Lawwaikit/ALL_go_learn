@@ -1,0 +1,86 @@
+package main
+
+import (
+	"fmt"
+	"math"
+)
+
+func isPrime(n int) bool {
+	if n <= 1 {
+		return false
+	}
+
+	lim := int(math.Sqrt(float64((n))))
+	for i := 2; i <= lim; i++ {
+		if n%i == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func printFibonacci(n int) {
+	a, b := 0, 1
+	fmt.Print("fb:[")
+	for i := 0; i < n; i++ {
+		fmt.Print(a, " ")
+		a, b = b, a+b
+	}
+	fmt.Println("]end--")
+}
+
+func calculator(a, b float64, op string) (float64, error) {
+	switch op {
+	case "+":
+		return a + b, nil
+	case "-":
+		return a - b, nil
+	case "*":
+		return a * b, nil
+	case "/":
+		if b == 0 {
+			return 0, fmt.Errorf("除数不能为0")
+		}
+		return a / b, nil
+	default:
+		return 0, fmt.Errorf("无效操作符")
+	}
+}
+
+func main() {
+	// 1. 测试 isPrime
+	fmt.Println("=== 质数判断测试 ===")
+	primes := []int{2, 3, 17, 25, 97}
+	for _, n := range primes {
+		fmt.Printf("%d 是质数吗？%v\n", n, isPrime(n))
+	}
+	fmt.Println("预期结果: true, true, true, false, true\n")
+
+	// 2. 测试斐波那契数列
+	fmt.Println("=== 斐波那契数列测试 ===")
+	fmt.Print("前20项: ")
+	printFibonacci(20)
+	fmt.Println("\n预期结果: 0 1 1 2 3 5 8 13 21 34 55 89 144 233 377 610 987 1597 2584 4181\n")
+
+	// 3. 测试计算器
+	fmt.Println("=== 计算器测试 ===")
+	testCases := []struct {
+		a, b float64
+		op   string
+	}{
+		{5, 3, "+"},
+		{10, 4, "-"},
+		{7, 2, "*"},
+		{8, 2, "/"},
+		{5, 0, "/"},
+		{1, 1, "?"},
+	}
+	for _, tc := range testCases {
+		res, err := calculator(tc.a, tc.b, tc.op)
+		if err != nil {
+			fmt.Printf("%.1f %s %.1f = 错误: %v\n", tc.a, tc.op, tc.b, err)
+		} else {
+			fmt.Printf("%.1f %s %.1f = %.1f\n", tc.a, tc.op, tc.b, res)
+		}
+	}
+}

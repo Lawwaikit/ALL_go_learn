@@ -1,0 +1,76 @@
+package main
+
+import "fmt"
+
+type Stack[T any] struct {
+	elements []T
+}
+
+// Push 入栈
+func (s *Stack[T]) Push(val T) {
+	s.elements = append(s.elements, val)
+}
+
+// Pop 出栈，返回值和是否成功
+func (s *Stack[T]) Pop() (T, bool) {
+	if len(s.elements) == 0 {
+		var zero T
+		return zero, false
+	}
+	lastElement := s.elements[len(s.elements)-1]
+	s.elements = s.elements[:len(s.elements)-1]
+	return lastElement, true
+}
+
+// Peek 查看栈顶元素
+func (s *Stack[T]) Peek() (T, bool) {
+	if len(s.elements) == 0 {
+		var zero T
+		return zero, false
+	}
+	lastElement := s.elements[len(s.elements)-1]
+	return lastElement, true
+}
+
+// Size 栈大小
+func (s *Stack[T]) Size() int {
+	return len(s.elements)
+}
+
+// IsEmpty 是否为空
+func (s *Stack[T]) IsEmpty() bool {
+	return len(s.elements) == 0
+}
+
+// Clear 清空栈
+func (s *Stack[T]) Clear() {
+	s.elements = make([]T, 0)
+}
+
+// NewStack 构建空栈并返回
+func NewStack[T any]() *Stack[T] {
+	s := &Stack[T]{
+		elements: make([]T, 0),
+	}
+	return s
+}
+func main() {
+	// 测试int类型栈
+	intStack := NewStack[int]()
+	intStack.Push(1)
+	intStack.Push(2)
+	intStack.Push(3)
+
+	fmt.Println("Int Stack Size:", intStack.Size()) // 应输出 3
+	val, ok := intStack.Peek()
+	fmt.Println("Int Stack Peek:", val, ok) // 应输出 3, true
+
+	// 测试string类型栈
+	strStack := NewStack[string]()
+	strStack.Push("foo")
+	strStack.Push("bar")
+
+	valStr, ok := strStack.Pop()
+	fmt.Println("String Stack Pop:", valStr, ok)       // 应输出 "bar", true
+	fmt.Println("String Stack Size:", strStack.Size()) // 应输出 1
+}

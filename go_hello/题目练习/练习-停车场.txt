@@ -1,0 +1,289 @@
+package main
+
+import (
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+	"time"
+)
+
+// 车辆类型枚举
+type VehicleType int
+
+const (
+	Gasoline VehicleType = iota
+	Electric
+)
+
+// 车辆
+type Vehicle struct {
+	Plate     string      //车牌
+	Type      VehicleType //车辆种类
+	EntryTime time.Time   //入场时间
+	ExitTime  time.Time   //出场时间
+}
+
+// 停车记录
+type ParkingRecord struct {
+	Vehicle    *Vehicle      //车辆
+	ParkingDur time.Duration //停车时长
+	Fee        float64       //停车费用
+}
+
+// 车位
+type ParkingSpot struct {
+	ID      string           //车位ID
+	Current *Vehicle         // 当前停放车辆
+	History []*ParkingRecord //历史停车记录
+}
+
+var (
+	parkingSpots = make(map[string]*ParkingSpot) // 所有车位
+	allRecords   []*ParkingRecord                // 全局历史记录
+)
+
+// 计费策略接口
+type PricingStrategy interface {
+	CalculateFee(duration time.Duration) float64
+}
+
+// 实现两种计费策略
+// 标准计费（燃油车）
+type StandardPricing struct {
+	BaseRate   float64 // 基础费
+	HourlyRate float64 // 每小时费率
+}
+
+// 新能源车计费
+type EcoPricing struct {
+	BaseRate     float64 // 基础费
+	HourlyRate   float64 // 每小时费率
+	DiscountRate float64 // 折扣率（如0.8表示8折）
+}
+
+// 停车场初始化
+func initParkingSpots() {
+	for i := 1; i <= 10; i++ {
+		id := fmt.Sprintf("A%02d", i) //格式化A01等字符串
+		parkingSpots[id] = &ParkingSpot{
+			ID:      id,
+			Current: nil,                       //当前车位空
+			History: make([]*ParkingRecord, 0), //历史停车记录空
+		}
+	}
+	fmt.Println("已初始化车位:", len(parkingSpots), "个")
+}
+
+func (s *StandardPricing) CalculateFee(d time.Duration) float64 {
+	hours := math.Ceil(d.Hours()) // 小时向上取整
+	return s.BaseRate + hours*s.HourlyRate
+}
+
+func (e *EcoPricing) CalculateFee(d time.Duration) float64 {
+	// 新能源车首小时免费，后续按折扣费率计算
+	totalHours := math.Ceil(d.Hours()) // 小时向上取整
+
+	// 首小时免费逻辑
+	freeHours := 1.0
+	if totalHours <= freeHours {
+		return 0
+	}
+	// 后续小时应用折扣
+	chargeHours := totalHours - freeHours
+	return e.BaseRate + chargeHours*e.HourlyRate*e.DiscountRate
+}
+
+func checkVehicleInSpot(plate string) bool {
+	// 检查某车牌的车是否停在停车场内
+	for _, ps := range parkingSpots {
+		if ps.Current != nil && plate == ps.Current.Plate {
+			return true
+		}
+	}
+	return false
+}
+
+// 核心业务函数
+func vehicleEntry(plate string, vt VehicleType, entryTime time.Time) error {
+	// 实现车辆入场逻辑（需要处理指针和map操作）
+
+	// 1.检查车牌是否已存在
+	if checkVehicleInSpot(plate) {
+		return fmt.Errorf("车辆已进场!")
+	}
+
+	// 2.分配空闲车位
+	for _, spot := range parkingSpots {
+		if spot.Current == nil {
+			ve := &Vehicle{ //车辆信息
+				Plate:     plate,
+				Type:      vt,
+				EntryTime: entryTime, //入场时间
+				ExitTime:  entryTime, //出场时间 暂等于 入场时间
+			}
+
+			// pr := &ParkingRecord{ //停车记录
+			// 	Vehicle:    ve,
+			// 	ParkingDur: time.Duration(0),
+			// 	Fee:        0.0,
+			// }
+
+			spot.Current = ve
+			// ps.History = append(ps.History, pr) //车位停车记录
+			// allRecords = append(allRecords, pr) //全局停车记录
+			fmt.Printf("\n\n--- 车辆:%s入场,入场时间:%s ---\n\n", plate, entryTime.Format("2006-01-02 15:04:05"))
+			return nil
+		}
+	}
+	return fmt.Errorf("没有空闲车位!")
+}
+
+func vehicleExit(plate string, exitTime time.Time) (float64, error) {
+	// 实现车辆离场计费逻辑（需要接口类型断言）
+
+	// 1.查找车辆所在车位
+	var targetSpot *ParkingSpot
+	for _, spot := range parkingSpots {
+		if spot.Current != nil && spot.Current.Plate == plate {
+			targetSpot = spot
+			break
+		}
+	}
+	if targetSpot == nil {
+		return 0, fmt.Errorf("车辆%s未找到", plate)
+	}
+
+	// 2.计算停车时长
+	vehicle := targetSpot.Current
+
+	if exitTime.Before(vehicle.EntryTime) { // 新增时间校验
+		return 0, fmt.Errorf("离场时间早于入场时间")
+	}
+	duration := exitTime.Sub(vehicle.EntryTime)
+
+	// 3. 根据车辆类型选择计费策略
+	var strategy PricingStrategy
+	switch vehicle.Type {
+	case Gasoline:
+		strategy = &StandardPricing{
+			BaseRate:   5.0,  // 基础费5元
+			HourlyRate: 20.0, // 每小时20元
+		}
+	case Electric:
+		strategy = &EcoPricing{
+			BaseRate:     0.0,  // 新能源无基础费
+			HourlyRate:   20.0, // 原价每小时
+			DiscountRate: 0.7,  // 7折优惠
+		}
+	default:
+		return 0, fmt.Errorf("未知车辆类型")
+	}
+	// 4. 计算费用
+	fee := strategy.CalculateFee(duration)
+
+	// 5. 生成记录并清空车位（实际需要更新停车记录）
+	targetSpot.Current = nil      //清空车位当前车辆记录
+	vehicle.ExitTime = time.Now() //车辆出厂记录
+	pr := &ParkingRecord{         //生成停车记录
+		Vehicle:    vehicle,
+		ParkingDur: duration,
+		Fee:        fee,
+	}
+	targetSpot.History = append(targetSpot.History, pr) //车位新增停车记录
+	allRecords = append(allRecords, pr)                 //全局新增停车记录
+	sort.Slice(allRecords, func(i, j int) bool {        //实时排序,最长时长记录最前
+		return allRecords[i].ParkingDur > allRecords[j].ParkingDur
+	})
+	fmt.Printf("\n\n--- 车辆:%s离场,离场时间:%s 停车时长:%s ---\n\n", plate, exitTime.Format("2006-01-02 15:04:05"), duration)
+	return fee, nil
+}
+
+func getSpotUtilization(topN int) []string {
+	// 统计使用率最高的车位（使用sort.Slice自定义排序）
+	soptRecordNum := make(map[string]int) //统计每个车位的停车记录数
+	for spotID, spot := range parkingSpots {
+		soptRecordNum[spotID] = len(spot.History)
+	}
+
+	// 倒序排序 停车记录数
+	keys := make([]string, 0, len(soptRecordNum))
+	for k := range soptRecordNum {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		return soptRecordNum[keys[i]] > soptRecordNum[keys[j]]
+	})
+	// 返回topN车位(车位数<topN的话只返回部分)
+	result := make([]string, 1)
+	for i := 0; i < topN; i++ {
+		if soptRecordNum[keys[i]] == 0 {
+			break
+		}
+		result = append(result, keys[i])
+	}
+	return result
+}
+
+func printParkingSpots() {
+	keys := make([]string, 0, len(parkingSpots))
+	for k := range parkingSpots {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		return strings.Compare(keys[i], keys[j]) == -1
+	})
+
+	// for _, spotID := range keys {
+	// 	spot := parkingSpots[spotID]
+	// 	fmt.Printf("|车位%s 停放车辆:", spotID)
+	// 	if spot.Current == nil {
+	// 		fmt.Println("空 |")
+	// 	} else {
+	// 		ve := spot.Current
+	// 		fmt.Printf("车牌号:%s 入场时间:%s |\n", ve.Plate, ve.EntryTime.Format("2006-01-02 15:04:05"))
+	// 	}
+	// }
+	for _, spotID := range keys {
+		spot := parkingSpots[spotID]
+		if spot.Current != nil {
+			ve := spot.Current
+			fmt.Printf("|车位%s 车牌号:%s 入场时间:%s |\n", spotID, ve.Plate, ve.EntryTime.Format("2006-01-02 15:04:05"))
+		}
+	}
+	// time.Sleep(time.Duration(time.Second))
+}
+
+func main() {
+	// 初始化车位
+	initParkingSpots()
+	now := time.Now()
+
+	printParkingSpots()
+	// 测试燃油车（停车2小时5分钟）
+	vehicleEntry("沪A-12345", Gasoline, now)
+	// fmt.Println("\n沪A-12345进场")
+	printParkingSpots()
+
+	now = now.Add(2*time.Hour + 5*time.Minute) //2小时5分
+	fee, _ := vehicleExit("沪A-12345", now)
+	// fmt.Println("\n沪A-12345出场")
+	fmt.Printf("燃油车费用: %.2f\n", fee) // 5 + 3*20 = 65
+	printParkingSpots()
+
+	// 测试新能源车（停车1小时59分钟）
+	vehicleEntry("沪B-88888", Electric, now)
+	// fmt.Println("\n沪A-12345入场")
+	printParkingSpots()
+
+	now = now.Add(1*time.Hour + 39*time.Minute) //1小时39分
+	fee, _ = vehicleExit("沪B-88888", now)
+	// fmt.Println("\n沪A-12345出场")
+	fmt.Printf("新能源车费用: %.2f\n", fee) // 0（不满2小时按1小时计算）
+	printParkingSpots()
+
+	// 输出分析结果
+	fmt.Println("\n最忙车位:", getSpotUtilization(3))
+	fmt.Println("最长停车记录:", allRecords[0].ParkingDur)
+	fmt.Println()
+}

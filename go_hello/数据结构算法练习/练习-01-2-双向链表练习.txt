@@ -1,0 +1,161 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+)
+
+/*
+| 方法名                      | 功能        |
+| ------------------------ | --------- |
+| `Append(value any)`      | 在尾部添加元素   |
+| `Prepend(value any)`     | 在头部添加元素   |
+| `Delete(value any) bool` | 删除第一个匹配的值 |
+| `Find(value any) *Node`  | 查找并返回节点指针 |
+| `PrintForward()`         | 从头到尾打印    |
+| `PrintBackward()`        | 从尾到头打印    |
+| `Size() int`             | 返回长度      |
+*/
+type DoublyLinkedListInterface interface {
+	Append(value any)
+	Prepend(value any)
+	Delete(value any) bool
+	Find(value any) *Node
+	PrintForward()
+	PrintBackward()
+	Size() int
+}
+type Node struct {
+	Value any
+	Prev  *Node
+	Next  *Node
+}
+type DoublyLinkedList struct {
+	head *Node
+	tail *Node
+	size int
+}
+
+// Append 在尾部添加元素
+func (d *DoublyLinkedList) Append(value any) {
+	node := &Node{
+		Value: value,
+		Prev:  nil,
+		Next:  nil,
+	}
+	// 空链表
+	if d.tail == nil {
+		d.head = node
+		d.tail = node
+	} else {
+		tail := d.tail
+		d.tail = node
+		node.Prev = tail
+		if tail != nil {
+			tail.Next = node
+		}
+	}
+	d.size++
+}
+
+// Prepend 在头部添加元素
+func (d *DoublyLinkedList) Prepend(value any) {
+	node := &Node{
+		Value: value,
+		Prev:  nil,
+		Next:  nil,
+	}
+	// 空链表
+	if d.head == nil {
+		d.head = node
+		d.tail = node
+	} else {
+		head := d.head
+		d.head = node
+		node.Next = head
+		if head != nil {
+			head.Prev = node
+		}
+	}
+	d.size++
+}
+
+func (d *DoublyLinkedList) Delete(value any) bool {
+	node := d.Find(value)
+	if node == nil {
+		return false
+	}
+	if node == d.head && node == d.tail {
+		//只有一个节点
+		d.head = nil
+		d.tail = nil
+	} else if node == d.head {
+		//删除头节点
+		d.head = d.head.Next
+		d.head.Prev = nil
+	} else if node == d.tail {
+		//删除尾节点
+		d.tail = d.tail.Prev
+		d.tail.Next = nil
+	} else {
+		//删除中间节点
+		node.Prev.Next, node.Next.Prev = node.Next, node.Prev
+	}
+	d.size--
+	return true
+}
+
+func (d *DoublyLinkedList) Find(value any) *Node {
+	for curr := d.head; curr != nil; curr = curr.Next {
+		if curr.Value == value {
+			return curr
+		}
+	}
+	return nil
+}
+
+func (d *DoublyLinkedList) PrintForward() {
+	var sb strings.Builder
+	sb.WriteString("Forward: ")
+	for curr := d.head; curr != nil; curr = curr.Next {
+		sb.WriteString(fmt.Sprintf("%v ", curr.Value))
+	}
+	fmt.Println(sb.String())
+}
+
+func (d *DoublyLinkedList) PrintBackward() {
+	var sb strings.Builder
+	sb.WriteString("Backward: ")
+	for curr := d.tail; curr != nil; curr = curr.Prev {
+		sb.WriteString(fmt.Sprintf("%v ", curr.Value))
+	}
+	fmt.Println(sb.String())
+}
+
+func (d *DoublyLinkedList) Size() int {
+	return d.size
+}
+
+func main() {
+	list := &DoublyLinkedList{}
+
+	list.Append(10)
+	list.Append(20)
+	list.Append(30)
+	list.Prepend(5)
+
+	list.PrintForward()  // Forward: 5 10 20 30
+	list.PrintBackward() // Backward: 30 20 10 5
+
+	list.Delete(20)
+	list.PrintForward() // Forward: 5 10 30
+
+	node := list.Find(10)
+	if node != nil {
+		fmt.Println("Found:", node.Value) // 10
+	} else {
+		fmt.Println("Not found")
+	}
+
+	fmt.Println("Size:", list.Size()) // 3
+}

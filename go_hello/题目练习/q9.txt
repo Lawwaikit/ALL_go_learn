@@ -1,0 +1,110 @@
+package main
+
+import (
+	"fmt"
+	"sort"
+)
+
+type Book struct {
+	Title, Author string
+	Price         float64
+}
+type AuthorIndex map[string][]Book
+
+type BookList []Book
+
+// 方法1: 按价格排序
+func (bl BookList) SortByPrice(asc bool) BookList {
+	newbl := bl[:]
+	// 使用 sort.Slice 实现
+
+	sort.Slice(newbl, func(i, j int) bool {
+		if asc {
+			// 按价格升序
+			return newbl[i].Price < newbl[j].Price
+		} else {
+			// 按价格降序
+			return newbl[i].Price > newbl[j].Price
+		}
+	})
+	return newbl
+
+}
+
+// 方法2: 按作者筛选
+func (bl BookList) FilterByAuthor(author string) BookList {
+	var result BookList
+	for _, book := range bl {
+		if book.Author == author {
+			result = append(result, book)
+		}
+	}
+	// 返回新切片
+	return result
+}
+
+// 方法3: 生成作者索引
+func (bl BookList) BuildAuthorIndex() AuthorIndex {
+	result := make(AuthorIndex)
+	for _, book := range bl {
+		author := book.Author
+		result[author] = append(result[author], book)
+	}
+	// 返回 map[string][]Book
+	return result
+}
+
+func (ai AuthorIndex) PrintByAuthor() {
+	// 打印每位作者的书籍统计
+	for author, books := range ai {
+		fmt.Printf("作者 %s (%d本):\n", author, len(books))
+		for _, book := range books {
+			fmt.Printf("  - 《%s》 %.2f元\n", book.Title, book.Price)
+		}
+	}
+}
+
+func main() {
+	// 初始化测试数据
+	books := BookList{
+		{"Go语言实战", "张三", 68.50},
+		{"算法导论", "李四", 128.00},
+		{"Go设计模式", "张三", 89.90},
+		{"数据库原理", "王五", 56.80},
+		{"Go并发编程", "张三", 76.00},
+	}
+
+	// 测试1：按价格排序
+	fmt.Println("=== 按价格升序排序 ===")
+	sortedAsc := books.SortByPrice(true)
+	for _, book := range sortedAsc {
+		fmt.Printf("%-15s %-6s %.2f\n", book.Title, book.Author, book.Price)
+	}
+
+	fmt.Println("\n=== 按价格降序排序 ===")
+	sortedDesc := books.SortByPrice(false)
+	for _, book := range sortedDesc {
+		fmt.Printf("%-15s %-6s %.2f\n", book.Title, book.Author, book.Price)
+	}
+
+	// 测试2：按作者筛选
+	fmt.Println("\n=== 张三的著作 ===")
+	zhangBooks := books.FilterByAuthor("张三")
+	for _, book := range zhangBooks {
+		fmt.Printf("《%s》 %.2f元\n", book.Title, book.Price)
+	}
+
+	// 测试3：作者索引
+	fmt.Println("\n=== 作者索引表 ===")
+	index := books.BuildAuthorIndex()
+	index.PrintByAuthor()
+
+	// 测试4：统计信息
+	fmt.Println("\n=== 统计信息 ===")
+	total := 0
+	for author, items := range index {
+		fmt.Printf("%s: %d本著作\n", author, len(items))
+		total += len(items)
+	}
+	fmt.Printf("共计: %d本图书\n", total)
+}

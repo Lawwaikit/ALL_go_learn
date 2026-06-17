@@ -1,0 +1,261 @@
+package bank
+
+import (
+	"fmt"
+	"math/rand"
+	"sync"
+	"time"
+)
+
+type Account struct {
+	ID      string  //账户ID
+	Name    string  //账户主名字
+	Balance float64 //账户余额
+}
+
+type Bank struct {
+	accounts map[string]*Account // 账户ID到账户的映射
+	mutex    sync.Mutex          // 保护共享数据的互斥锁
+	logger   TransactionLogger
+}
+
+type TransactionLogger interface {
+	LogTransaction(msg string) // 交易日志接口
+}
+
+// 创建新银行实例
+func NewBank(logger TransactionLogger) *Bank {
+	return &Bank{
+		accounts: make(map[string]*Account),
+		logger:   logger,
+	}
+}
+
+// 添加账户（ID不能重复）
+func (b *Bank) AddAccount(id, name string, initialBalance float64) error {
+	// 1.负数初始余额
+	if initialBalance < 0 {
+		errmsg := "初始余额不能为负"
+		b.logger.LogTransaction(errmsg)
+		return fmt.Errorf(errmsg)
+	}
+	b.mutex.Lock()
+	defer b.mutex.Unlock() //延迟解锁
+	// 2.ID不能重复
+	if _, exists := b.accounts[id]; exists {
+		errmsg := fmt.Sprintf("id:%s不能重复添加", id)
+		b.logger.LogTransaction(errmsg)
+		return fmt.Errorf(errmsg)
+	}
+	// 添加账户
+	account := &Account{
+		ID: id, Name: name, Balance: initialBalance,
+	}
+	b.accounts[id] = account
+	b.logger.LogTransaction(fmt.Sprintf("添加账户成功: id=%s, name=%s, 初始余额=%.2f", id, name, initialBalance))
+	return nil
+}
+
+// 存款（需处理负数金额）
+func (b *Bank) Deposit(accountID string, amount float64) error {
+	//1.处理非正金额
+	if amount <= 0 {
+		errmsg := "存款金额不能<=0"
+		b.logger.LogTransaction(errmsg)
+		return fmt.Errorf(errmsg)
+	}
+	// 3.加锁,锁定账户
+	b.mutex.Lock()
+	defer b.mutex.Unlock()
+	if account, exists := b.accounts[accountID]; !exists {
+		errmsg := fmt.Sprintf("id:%s 账号不存在", accountID)
+		b.logger.LogTransaction(errmsg)
+		return fmt.Errorf(errmsg)
+	} else {
+		account.Balance += amount
+		b.logger.LogTransaction(fmt.Sprintf("存款成功: 账户%s存入%.2f，新余额为%.2f", accountID, amount, account.Balance))
+		return nil
+	}
+}
+
+// 取款（余额不足时失败）
+func (b *Bank) Withdraw(accountID string, amount float64) error {
+	//1.处理非正金额
+	if amount <= 0 {
+		errmsg := "取款金额不能<=0"
+		b.logger.LogTransaction(errmsg)
+		return fmt.Errorf(errmsg)
+	}
+	// 3.加锁,锁定账户
+	b.mutex.Lock()
+	defer b.mutex.Unlock()
+	if account, exists := b.accounts[accountID]; !exists {
+		errmsg := fmt.Sprintf("id:%s 账号不存在", accountID)
+		b.logger.LogTransaction(errmsg)
+		return fmt.Errorf(errmsg)
+	} else if account.Balance < amount {
+		errmsg := fmt.Sprintf("id:%s 余额不足,当前余额为%.2f", accountID, account.Balance)
+		b.logger.LogTransaction(errmsg)
+		return fmt.Errorf(errmsg)
+	} else {
+		account.Balance -= amount
+		b.logger.LogTransaction(fmt.Sprintf("取款成功: 账户%s取出%.2f，新余额为%.2f", accountID, amount, account.Balance))
+		return nil
+	}
+}
+
+// 转账（原子操作，需同时锁定两个账户）
+func (b *Bank) Transfer(fromID, toID string, amount float64) error {
+	//1.处理非正金额
+	if amount <= 0 {
+		errmsg := "转账金额不能<=0"
+		b.logger.LogTransaction(errmsg)
+		return fmt.Errorf(errmsg)
+	}
+	// 3.加锁,锁定账户
+	b.mutex.Lock()
+	defer b.mutex.Unlock()
+	if fromAccount, exists := b.accounts[fromID]; !exists {
+		return fmt.Errorf("id:%s 转出账号不存在", fromID)
+	} else if fromAccount.Balance < amount {
+		return fmt.Errorf("id:%s 转出账户余额不足,当前余额为%.2f", fromID, fromAccount.Balance)
+	} else if toAccount, exists := b.accounts[toID]; !exists {
+		return fmt.Errorf("id:%s 转入账号不存在", toID)
+	} else {
+		fromAccount.Balance -= amount
+		toAccount.Balance += amount
+		b.logger.LogTransaction(fmt.Sprintf("转账成功: %s向%s转账%.2f，%s余额%.2f，%s余额%.2f", fromID, toID, amount, fromID, fromAccount.Balance, toID, toAccount.Balance))
+		return nil
+	}
+}
+
+// 查询余额
+func (b *Bank) GetBalance(accountID string) (float64, error) {
+	// 1.加锁,锁定账户
+	b.mutex.Lock()
+	defer b.mutex.Unlock()
+	if account, exists := b.accounts[accountID]; !exists {
+		return -1, fmt.Errorf("id:%s 账号不存在", accountID)
+	} else {
+		return account.Balance, nil
+	}
+}
+
+// 实现TransactionLogger接口（打印日志到控制台）
+type ConsoleLogger struct{}
+
+func (l ConsoleLogger) LogTransaction(msg string) {
+	fmt.Println(msg)
+}
+
+func main() {
+	logger := ConsoleLogger{}
+	bank := NewBank(logger)
+
+	// 创建5个账户
+	accounts := []struct {
+		id    string
+		name  string
+		start float64
+	}{
+		{"1001", "Alice", 1000},
+		{"1002", "Bob", 500},
+		{"1003", "Charlie", 1500},
+		{"1004", "David", 800},
+		{"1005", "Eva", 1200},
+	}
+
+	totalInitial := 0.0
+	for _, acc := range accounts {
+		totalInitial += acc.start
+		if err := bank.AddAccount(acc.id, acc.name, acc.start); err != nil {
+			fmt.Printf("初始化账户失败: %v\n", err)
+			return
+		}
+	}
+	fmt.Printf("初始总金额: %.2f\n", totalInitial)
+
+	// 使用WaitGroup等待所有操作完成
+	var wg sync.WaitGroup
+	operations := 100
+	wg.Add(operations)
+
+	// 用于跟踪存款和取款总额
+	var (
+		totalDeposits    float64
+		totalWithdrawals float64
+		balanceMutex     sync.Mutex // 保护总金额变量
+	)
+
+	// 随机数生成器
+	rand.Seed(time.Now().UnixNano())
+
+	// 启动100个随机操作
+	for i := 0; i < operations; i++ {
+		go func(operationID int) {
+			defer wg.Done()
+
+			// 随机选择操作类型 (0: 存款, 1: 取款, 2: 转账)
+			operationType := rand.Intn(3)
+
+			// 随机选择账户
+			accountIndex1 := rand.Intn(len(accounts))
+			accountIndex2 := rand.Intn(len(accounts))
+			// 确保转账操作选择两个不同的账户
+			for operationType == 2 && accountIndex1 == accountIndex2 {
+				accountIndex2 = rand.Intn(len(accounts))
+			}
+
+			accountID1 := accounts[accountIndex1].id
+			accountID2 := accounts[accountIndex2].id
+
+			// 随机金额 (1-200)
+			amount := float64(rand.Intn(200) + 1)
+
+			switch operationType {
+			case 0: // 存款
+				if err := bank.Deposit(accountID1, amount); err == nil {
+					balanceMutex.Lock()
+					totalDeposits += amount
+					balanceMutex.Unlock()
+				}
+
+			case 1: // 取款
+				if err := bank.Withdraw(accountID1, amount); err == nil {
+					balanceMutex.Lock()
+					totalWithdrawals += amount
+					balanceMutex.Unlock()
+				}
+
+			case 2: // 转账
+				bank.Transfer(accountID1, accountID2, amount)
+			}
+		}(i)
+	}
+
+	// 等待所有操作完成
+	wg.Wait()
+
+	// 打印最终余额
+	fmt.Println("\n最终账户余额:")
+	totalFinal := 0.0
+	for _, acc := range accounts {
+		balance, err := bank.GetBalance(acc.id)
+		if err != nil {
+			fmt.Printf("账户 %s: 查询失败 - %v\n", acc.id, err)
+		} else {
+			fmt.Printf("账户 %s (%s): %.2f\n", acc.id, acc.name, balance)
+			totalFinal += balance
+		}
+	}
+
+	// 计算预期总金额
+	expectedTotal := totalInitial + totalDeposits - totalWithdrawals
+
+	fmt.Printf("\n初始总金额: %.2f\n", totalInitial)
+	fmt.Printf("存款总额: %.2f\n", totalDeposits)
+	fmt.Printf("取款总额: %.2f\n", totalWithdrawals)
+	fmt.Printf("预期最终总金额: %.2f\n", expectedTotal)
+	fmt.Printf("实际最终总金额: %.2f\n", totalFinal)
+	fmt.Printf("差异: %.2f\n", totalFinal-expectedTotal)
+}

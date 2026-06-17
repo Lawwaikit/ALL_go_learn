@@ -1,0 +1,22 @@
+package main
+
+import (
+	"fmt"
+)
+
+type Person struct {
+	name string
+	age  int
+}
+
+func (p *Person) growUp() {
+	p.age++
+}
+
+func main() {
+	var p = Person{"aa", 18}
+	p.growUp()
+	fmt.Println(p)
+	p.growUp()
+	fmt.Println(p)
+}

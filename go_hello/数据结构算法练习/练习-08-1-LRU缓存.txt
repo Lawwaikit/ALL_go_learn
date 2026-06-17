@@ -1,0 +1,524 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+)
+
+// LRUDoublyLinkedListInterface  LRU的双向链表接口
+type LRUDoublyLinkedListInterface[T any] interface {
+	PushFront(value T) *DNode[T]
+	Remove(node *DNode[T])
+	MoveToFront(node *DNode[T])
+	RemoveLast() *DNode[T] // 返回被移除的节点
+}
+
+// 双向链表区
+type (
+	DNode[T any] struct {
+		Value T
+		Prev  *DNode[T]
+		Next  *DNode[T]
+	}
+	DoublyLinkedList[T any] struct {
+		head *DNode[T] // dummy head
+		tail *DNode[T] // dummy tail
+		size int
+	}
+)
+
+func (d *DNode[T]) String() string {
+	return fmt.Sprintf("%v", d.Value)
+}
+
+func (d *DoublyLinkedList[T]) String() string {
+	var sb strings.Builder
+	sb.WriteString("[")
+	for curr := d.head.Next; curr != nil && curr != d.tail; curr = curr.Next {
+		sb.WriteString(fmt.Sprintf("%s", curr))
+		if curr.Next != d.tail {
+			sb.WriteString(" -> ")
+		}
+	}
+	sb.WriteString(fmt.Sprintf("] size:%d", d.size))
+	return sb.String()
+}
+
+func (d *DoublyLinkedList[T]) PushFront(value T) *DNode[T] {
+	node := &DNode[T]{
+		Value: value,
+	}
+	first := d.head.Next
+	node.Next, first.Prev = first, node
+	d.head.Next, node.Prev = node, d.head
+	d.size++
+	return node
+}
+
+func (d *DoublyLinkedList[T]) Remove(node *DNode[T]) {
+	node.Prev.Next, node.Next.Prev = node.Next, node.Prev
+	node.Prev, node.Next = nil, nil
+	d.size--
+}
+
+func (d *DoublyLinkedList[T]) MoveToFront(node *DNode[T]) {
+	//原来的首节点
+	first := d.head.Next
+	if node == nil || node == first {
+		// 空节点,或已经在最前面,无需移动
+		return
+	}
+	//连接node的前后
+	node.Prev.Next, node.Next.Prev = node.Next, node.Prev
+	//连接node和first
+	node.Next, first.Prev = first, node
+	//连接head和node
+	d.head.Next, node.Prev = node, d.head
+}
+
+func (d *DoublyLinkedList[T]) RemoveLast() *DNode[T] {
+	if d.tail.Prev == d.head {
+		return nil
+	}
+	last := d.tail.Prev
+	last.Prev.Next, d.tail.Prev = d.tail, last.Prev
+	last.Prev, last.Next = nil, nil
+	d.size--
+	return last
+}
+func (d *DoublyLinkedList[T]) DebugPrint() {
+	fmt.Printf("List Debug:[")
+	for curr := d.head; curr != nil; curr = curr.Next {
+		if curr == d.head {
+			fmt.Printf("<head> -> ")
+		} else if curr == d.tail {
+			fmt.Printf("<tail>")
+		} else {
+			fmt.Printf("%v -> ", curr.Value)
+			if curr == curr.Next {
+				fmt.Printf("发生死循环")
+				panic("发生死循环")
+			}
+		}
+	}
+	fmt.Printf("]\n")
+}
+
+func NewDoublyLinkedList[T any]() *DoublyLinkedList[T] {
+	// 创建dummy head和dummy tail并相连
+	head := &DNode[T]{}
+	tail := &DNode[T]{}
+	head.Next, tail.Prev = tail, head
+	return &DoublyLinkedList[T]{
+		head: head,
+		tail: tail,
+		size: 0,
+	}
+}
+
+// HashMapInterface 哈希表接口
+type HashMapInterface[K comparable, V any] interface {
+	Put(key K, value V)
+	Get(key K) (V, bool)
+	Delete(key K) bool
+	Keys() []K
+	Size() int
+}
+
+// 哈希表区
+type (
+	HashFunc[K comparable]     func(K) int
+	MNode[K comparable, V any] struct {
+		Key   K
+		Value V
+		Next  *MNode[K, V]
+	}
+	// HashMap 哈希表
+	HashMap[K comparable, V any] struct {
+		buckets    []*MNode[K, V]
+		hashFunc   HashFunc[K]
+		size       int
+		capacity   int
+		loadFactor float64
+	}
+)
+
+func (h *HashMap[K, V]) String() string {
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("HashMap size:%d, cap:%d, load:%.2f{\n", h.size, h.capacity, h.loadFactor))
+	for _, bucket := range h.buckets {
+		sb.WriteString("   Bucket:[")
+		for curr := bucket; curr != nil; curr = curr.Next {
+			sb.WriteString(fmt.Sprintf("%v -> ", curr.Value))
+		}
+		sb.WriteString("]\n")
+	}
+	sb.WriteString("}")
+	return sb.String()
+}
+
+func NewHashMap[K comparable, V any](hashFunc HashFunc[K]) *HashMap[K, V] {
+	initialCapacity := 16
+	return &HashMap[K, V]{
+		buckets:    make([]*MNode[K, V], initialCapacity),
+		hashFunc:   hashFunc,
+		capacity:   initialCapacity,
+		loadFactor: 0.75,
+	}
+}
+
+func (h *HashMap[K, V]) hash(key K) int {
+	hash := h.hashFunc(key)
+	if hash < 0 {
+		hash = -hash
+	}
+	return hash % h.capacity
+}
+
+func (h *HashMap[K, V]) Put(key K, value V) {
+	hash := h.hash(key)
+	head := h.buckets[hash]
+	// update since
+	for curr := head; curr != nil; curr = curr.Next {
+		if curr.Key == key {
+			curr.Value = value
+			return
+		}
+	}
+	//not found, add since
+	entry := &MNode[K, V]{
+		Key:   key,
+		Value: value,
+		Next:  head,
+	}
+	h.buckets[hash] = entry
+	h.size++
+	// 超出负载因子阈值,需要扩容
+	if float64(h.size)/float64(h.capacity) > h.loadFactor {
+		h.resize()
+	}
+}
+
+func (h *HashMap[K, V]) Get(key K) (V, bool) {
+	hash := h.hash(key)
+	head := h.buckets[hash]
+	// update since
+	for curr := head; curr != nil; curr = curr.Next {
+		if curr.Key == key {
+			return curr.Value, true
+		}
+	}
+	var zero V
+	return zero, false
+}
+
+func (h *HashMap[K, V]) Delete(key K) bool {
+	hash := h.hash(key)
+	head := h.buckets[hash]
+	// delete linkedList head
+	if head.Key == key {
+		h.buckets[hash] = h.buckets[hash].Next
+		h.size--
+		return true
+	} else {
+		for curr := head; curr != nil && curr.Next != nil; curr = curr.Next {
+			if curr.Next.Key == key {
+				curr.Next = curr.Next.Next
+				h.size--
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (h *HashMap[K, V]) Keys() []K {
+	keys := make([]K, 0)
+	for _, bucket := range h.buckets {
+		for curr := bucket; curr != nil; curr = curr.Next {
+			keys = append(keys, curr.Key)
+		}
+	}
+	return keys
+}
+
+func (h *HashMap[K, V]) Size() int {
+	return h.size
+}
+
+func (h *HashMap[K, V]) resize() {
+	oldBuckets := h.buckets
+	h.capacity = h.capacity * 2
+	h.buckets = make([]*MNode[K, V], h.capacity)
+	h.size = 0
+	for _, bucket := range oldBuckets {
+		for curr := bucket; curr != nil; curr = curr.Next {
+			h.Put(curr.Key, curr.Value)
+		}
+	}
+}
+
+// LRUInterface LRU接口
+type LRUInterface[K comparable, V any] interface {
+	// Get 获取缓存中的值，未命中或过期返回 false
+	Get(key K) (V, bool)
+	// Put 插入或更新缓存，可选指定 ttl（为 0 时使用全局 ttl；全为 0 时表示不过期）
+	Put(key K, value V, ttl time.Duration)
+	// Delete 删除指定 key
+	Delete(key K)
+	// Size 当前缓存大小
+	Size() int
+}
+
+// LRUCache 缓存结构
+type (
+	// 缓存节点
+	cacheEntry[K comparable, V any] struct {
+		Key      K
+		Value    V
+		ExpireAt time.Time // 如果为零表示不过期
+	}
+	// LRUCache 缓存主体
+	LRUCache[K comparable, V any] struct {
+		capacity int //总数据量
+		list     *DoublyLinkedList[*cacheEntry[K, V]]
+		table    *HashMap[K, *DNode[*cacheEntry[K, V]]]
+		lock     sync.RWMutex
+		ttl      time.Duration // 可选统一 TTL（为 0 表示不开启全局 TTL）
+		stop     chan struct{}
+	}
+)
+
+func (c cacheEntry[K, V]) String() string {
+	return fmt.Sprintf("Entry[%v: %v, expireAt:%s]", c.Key, c.Value, c.ExpireAt.Format("15:04:05.000"))
+}
+
+func (c *LRUCache[K, V]) setUpTtlChecker(duration time.Duration) {
+	// 定义检查过期时间的方法
+	var checkTtlFunc func()
+	checkTtlFunc = func() {
+		c.lock.Lock()
+		list := c.list
+
+		curr := list.head.Next
+		for curr != nil && curr != list.tail {
+			next := curr.Next // 提前保存
+			entry := curr.Value
+			now := time.Now()
+			if !entry.ExpireAt.IsZero() && entry.ExpireAt.Before(now) {
+				c.list.Remove(curr)
+				c.table.Delete(entry.Key)
+			}
+			curr = next
+		}
+		c.lock.Unlock()
+	}
+
+	//并发起定时器检查过期时间
+	go func() {
+		ticker := time.NewTicker(duration)
+		for {
+			select {
+			case <-c.stop:
+				return
+			case <-ticker.C:
+				checkTtlFunc()
+			}
+		}
+	}()
+}
+
+func (c *LRUCache[K, V]) Get(key K) (V, bool) {
+	c.lock.RLock()
+	dnode, exist := c.table.Get(key)
+	c.lock.RUnlock()
+	if !exist {
+		var zero V
+		return zero, false
+	}
+	c.lock.Lock()
+	defer c.lock.Unlock()
+	// 检查是否过期
+	if !dnode.Value.ExpireAt.IsZero() && dnode.Value.ExpireAt.Before(time.Now()) {
+		c.list.Remove(dnode)
+		c.table.Delete(key)
+		var zero V
+		return zero, false
+	}
+	c.list.MoveToFront(dnode)
+	return dnode.Value.Value, true
+}
+
+func (c *LRUCache[K, V]) Put(key K, value V, ttl time.Duration) {
+	c.lock.RLock()
+	dnode, exist := c.table.Get(key)
+	c.lock.RUnlock()
+
+	if exist {
+		c.lock.Lock()
+		defer c.lock.Unlock()
+		entry := dnode.Value
+		entry.Value = value
+
+		expire := time.Time{}
+		if ttl > 0 {
+			//使用传入的ttl
+			expire = time.Now().Add(ttl)
+		} else if c.ttl > 0 {
+			//使用默认ttl
+			expire = time.Now().Add(c.ttl)
+		}
+		entry.ExpireAt = expire
+		c.list.MoveToFront(dnode)
+		return
+	}
+	expire := time.Time{}
+	if ttl > 0 {
+		//使用传入的ttl
+		expire = time.Now().Add(ttl)
+	} else if c.ttl > 0 {
+		//使用默认ttl
+		expire = time.Now().Add(c.ttl)
+	}
+	entry := &cacheEntry[K, V]{
+		Key:      key,
+		Value:    value,
+		ExpireAt: expire,
+	}
+	c.lock.Lock()
+	defer c.lock.Unlock()
+	//增加新节点
+	newNode := c.list.PushFront(entry)
+	c.table.Put(key, newNode)
+	//检查是否超出节点上限
+	if c.list.size > c.capacity {
+		last := c.list.RemoveLast()
+		c.table.Delete(last.Value.Key)
+	}
+}
+
+func (c *LRUCache[K, V]) Delete(key K) bool {
+	c.lock.RLock()
+	dnode, exist := c.table.Get(key)
+	c.lock.RUnlock()
+
+	if exist {
+		c.lock.Lock()
+		defer c.lock.Unlock()
+		c.list.Remove(dnode)
+		c.table.Delete(key)
+		return true
+	}
+	return false
+}
+
+func (c *LRUCache[K, V]) Size() int {
+	c.lock.RLock()
+	defer c.lock.RUnlock()
+	return c.list.size
+}
+
+// NewLRUCache 创建缓存（可选默认 TTL）
+func NewLRUCache[K comparable, V any](
+	capacity int,
+	hashFunc func(K) int,
+	ttl time.Duration,
+) *LRUCache[K, V] {
+	l := &LRUCache[K, V]{
+		capacity: capacity,
+		list:     NewDoublyLinkedList[*cacheEntry[K, V]](),
+		table:    NewHashMap[K, *DNode[*cacheEntry[K, V]]](hashFunc),
+		ttl:      ttl,
+		stop:     make(chan struct{}),
+	}
+	l.setUpTtlChecker(100 * time.Millisecond)
+	return l
+}
+
+// DebugPrint 打印缓存状态（调试用）
+func (c *LRUCache[K, V]) DebugPrint() {
+	var sb strings.Builder
+	c.lock.Lock()
+	defer c.lock.Unlock()
+	sb.WriteString("------LRU stat\n")
+	sb.WriteString(fmt.Sprintf("---capacity:{%d\n", c.capacity))
+	sb.WriteString(fmt.Sprintf("---list:{%s\n", c.list))
+	sb.WriteString(fmt.Sprintf("---table:{%s\n", c.table))
+	sb.WriteString("------LRU stat\n")
+	fmt.Println(sb.String())
+}
+func (c *LRUCache[K, V]) Close() {
+	close(c.stop)
+}
+
+func main() {
+	fmt.Println("======== LRU Cache 测试开始 ========")
+
+	hashFunc := func(key string) int {
+		hash := 0
+		for _, c := range key {
+			hash = hash*31 + int(c)
+		}
+		return hash
+	}
+
+	// 创建 LRU，容量为 3，默认不设置 TTL
+	cache := NewLRUCache[string, string](3, hashFunc, 0)
+
+	fmt.Println("插入 a,b,c")
+	cache.Put("a", "apple", 0)
+	cache.Put("b", "banana", 2*time.Second) // 有 TTL
+	cache.Put("c", "cherry", 0)
+
+	cache.list.DebugPrint()
+
+	fmt.Println("验证 Get")
+	val, ok := cache.Get("a")
+	fmt.Println("Get a:", val, ok) // apple true
+
+	cache.list.DebugPrint()
+
+	fmt.Println("等待 b 过期")
+	time.Sleep(3 * time.Second)
+	val, ok = cache.Get("b")
+	fmt.Println("Get b after TTL:", val, ok) // "" false
+
+	cache.list.DebugPrint()
+
+	fmt.Println("插入 d")
+	cache.Put("d", "date", 0)
+
+	cache.list.DebugPrint()
+
+	fmt.Println("重复插入 a，更新为 apricot")
+	cache.Put("a", "apricot", 0)
+
+	cache.list.DebugPrint()
+
+	val, _ = cache.Get("a")
+	fmt.Println("Get updated a:", val) // apricot
+
+	cache.list.DebugPrint()
+
+	fmt.Println("插入 e，触发淘汰最旧项（应淘汰 c）")
+
+	cache.Put("e", "elderberry", 0)
+
+	cache.list.DebugPrint()
+
+	_, ok = cache.Get("c")
+	fmt.Println("Get c:", ok) // false
+
+	cache.list.DebugPrint()
+
+	fmt.Println("测试删除")
+	cache.Delete("a")
+	_, ok = cache.Get("a")
+	fmt.Println("Get a after delete:", ok) // false
+
+	cache.DebugPrint()
+
+	fmt.Println("======== LRU Cache 测试结束 ========")
+}

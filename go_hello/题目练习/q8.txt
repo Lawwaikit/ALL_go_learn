@@ -1,0 +1,102 @@
+package main
+
+import "fmt"
+
+type Queue []int
+
+func (q *Queue) enqueue(v int) {
+	*q = append(*q, v)
+}
+func (q *Queue) dequeue() (int, error) {
+	if len(*q) == 0 {
+		return -1, fmt.Errorf("queue is empty")
+	}
+	val := (*q)[0]
+	*q = (*q)[1:]
+	return val, nil
+}
+
+func (q *Queue) print() {
+	if len(*q) == 0 {
+		fmt.Println("当前队列：[空]")
+		return
+	}
+	fmt.Print("当前队列(头->尾): ")
+	for i := 0; i < len(*q); i++ {
+		fmt.Printf("%d", (*q)[i])
+		if i < len(*q)-1 {
+			fmt.Print(" -> ")
+		}
+	}
+	fmt.Println()
+}
+
+func main() {
+	// 1. 基础功能测试
+	fmt.Println("=== 基础队列操作 ===")
+	var q Queue
+
+	// 空队列出队测试
+	_, err := q.dequeue()
+	if err != nil {
+		fmt.Println("空队列出队:", err) // 预期: 队列为空
+	}
+
+	// 入队测试
+	for i := 1; i <= 3; i++ {
+		q.enqueue(i * 10)
+		fmt.Printf("入队 %d: ", i*10)
+		q.print()
+	}
+	/* 预期输出:
+	入队 10: 当前队列(底->顶): 10
+	入队 20: 当前队列(底->顶): 10 <- 20
+	入队 30: 当前队列(底->顶): 10 <- 20 <- 30
+	*/
+
+	// 出队测试
+	for i := 0; i < 2; i++ {
+		val, err := q.dequeue()
+		if err != nil {
+			fmt.Println("出队错误:", err)
+		} else {
+			fmt.Printf("出队 %d: ", val)
+			q.print()
+		}
+	}
+	/* 预期输出:
+	出队 10: 当前队列(底->顶): 20 <- 30
+	出队 20: 当前队列(底->顶): 30
+	*/
+
+	// 2. 边界测试
+	fmt.Println("\n=== 边界测试 ===")
+	// 测试队列耗尽
+	fmt.Println("耗尽队列测试:")
+	for i := 0; i < 3; i++ {
+		val, err := q.dequeue()
+		if err != nil {
+			fmt.Printf("尝试 %d: %v\n", i+1, err) // 最后一次预期报错
+		} else {
+			fmt.Printf("尝试 %d: 出队 %d\n", i+1, val)
+		}
+	}
+	/* 预期输出:
+	尝试 1: 出队 30
+	尝试 2: 队列为空
+	尝试 3: 队列为空
+	*/
+
+	// 3. 大容量测试
+	fmt.Println("\n=== 大容量测试 ===")
+	var bigQueue Queue
+	fmt.Println("入队1万个元素...")
+	for i := 0; i < 10000; i++ {
+		bigQueue.enqueue(i)
+	}
+	fmt.Printf("队列长度: %d\n", len(bigQueue))
+
+	// 验证先入队元素
+	val, _ := bigQueue.dequeue()
+	fmt.Printf("首次出队元素: %d (预期: 0)\n", val)
+}

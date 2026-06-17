@@ -1,0 +1,419 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Task接口
+type Task interface {
+	ID() string
+	SetStatus(status TaskStatus) error
+	GetStatus() TaskStatus
+}
+
+// FileTask结构体
+type FileTask struct {
+	FilePath     FilePath
+	CreatedTime  time.Time
+	ErrorMessage error
+	id           string
+	status       TaskStatus
+	mu           sync.RWMutex
+}
+type FilePath = string
+type TaskStatus int
+
+const (
+	TaskNotStarted TaskStatus = iota
+	TaskOnProcessing
+	TaskFinished
+)
+
+func (ts TaskStatus) String() string {
+	switch ts {
+	case TaskNotStarted:
+		return "NotStarted"
+	case TaskOnProcessing:
+		return "OnProcessing"
+	case TaskFinished:
+		return "Finished"
+	default:
+		return "Unkonwn"
+	}
+}
+
+// NewFileTask创建新任务
+func NewFileTask(path FilePath) *FileTask {
+	task := &FileTask{
+		FilePath: path,
+		// status:      NotStarted,
+		CreatedTime: time.Now(),
+	}
+	task.SetStatus(TaskNotStarted)
+	return task
+}
+
+// FileTask实现ID接口方法
+func (task *FileTask) ID() string {
+	task.mu.RLock()
+	defer task.mu.RUnlock()
+	return task.id
+}
+
+// FileTask实现SetStatus接口方法,防止并发问题
+func (task *FileTask) SetStatus(status TaskStatus) error {
+	task.mu.Lock()
+	task.status = status
+	task.mu.Unlock()
+	return nil
+}
+
+// FileTask实现GetStatus接口方法,防止并发问题
+func (task *FileTask) GetStatus() TaskStatus {
+	task.mu.RLock()
+	defer task.mu.RUnlock()
+	return task.status
+}
+
+// FileProcessor接口，定义文件处理方法
+type FileProcessor interface {
+	HandleFile(task *FileTask) error
+}
+
+// 简单文件处理器 模拟处理：读取文件前100字节
+type SimpleFileExecutor struct{}
+
+func (se *SimpleFileExecutor) HandleFile(ft *FileTask) error {
+	time.Sleep(100 * time.Millisecond)
+	// 模拟任务执行
+	return nil
+}
+
+// FileWorker结构体，执行任务的工作线程
+type FileWorker struct {
+	ID     string
+	Task   *FileTask
+	status WorkerStatus
+	mu     sync.RWMutex
+}
+type WorkerStatus int
+
+const (
+	WorkerIdle WorkerStatus = iota
+	WorkerBusy
+)
+
+func (ws WorkerStatus) String() string {
+	switch ws {
+	case WorkerIdle:
+		return "Idle"
+	case WorkerBusy:
+		return "Busy"
+	default:
+		return "Unkonwn"
+	}
+}
+
+// FileWorker实现SetStatus,防止并发问题
+func (w *FileWorker) SetStatus(status WorkerStatus) {
+	w.mu.Lock()
+	w.status = status
+	w.mu.Unlock()
+}
+
+// FileWorker实现GetStatus,防止并发问题
+func (w *FileWorker) GetStatus() WorkerStatus {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.status
+}
+
+func (w *FileWorker) run(exec SimpleFileExecutor, taskChan chan *FileTask, resultChan chan *FileTask) {
+	defer w.SetStatus(WorkerIdle)
+
+	fmt.Printf("=== [Worker] %s started\n", w.ID)
+	for task := range taskChan {
+
+		w.SetStatus(WorkerBusy)
+		w.Task = task
+
+		task.SetStatus(TaskOnProcessing)
+		err := exec.HandleFile(task)
+		if err != nil {
+			task.ErrorMessage = err
+		} else {
+			task.SetStatus(TaskFinished)
+			resultChan <- task
+		}
+
+		w.SetStatus(WorkerIdle)
+		w.Task = nil
+	}
+	fmt.Printf("=== [Worker] %s stopeed\n", w.ID)
+}
+
+// FileTaskScheduler调度器
+type FileTaskScheduler struct {
+	fileTaskQueue []*FileTask
+	workerPool    []*FileWorker
+	taskStatus    map[string]TaskStatus
+	finishedTask  sync.Map
+	stopped       bool
+
+	// 通道系统
+	taskChan   chan *FileTask
+	resultChan chan *FileTask
+	stopChan   chan struct{}
+
+	//并发系统
+	mu       sync.RWMutex
+	WorkerWg sync.WaitGroup
+	resultWg sync.WaitGroup
+	once     sync.Once
+}
+
+func NewFileTaskScheduler(workerCount int) *FileTaskScheduler {
+	ts := &FileTaskScheduler{
+		taskStatus: make(map[string]TaskStatus),
+		stopped:    true,
+		taskChan:   make(chan *FileTask, 1000),
+		resultChan: make(chan *FileTask, 1000),
+		stopChan:   make(chan struct{}),
+	}
+	for i := 0; i < workerCount; i++ {
+		//初始化FileWorker
+		worker := &FileWorker{
+			ID: fmt.Sprintf("Worker-%02d", i+1),
+		}
+		worker.SetStatus(WorkerIdle)
+		ts.workerPool = append(ts.workerPool, worker)
+	}
+	return ts
+}
+
+func (ts *FileTaskScheduler) Start() {
+	ts.stopped = true
+	fmt.Println("Start()*** [FileTaskScheduler]FileTaskScheduler starting... ***")
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	// 启动各worker
+	for _, worker := range ts.workerPool {
+		ts.WorkerWg.Add(1)
+		go func(w *FileWorker) {
+			defer ts.WorkerWg.Done()
+			w.run(SimpleFileExecutor{}, ts.taskChan, ts.resultChan)
+		}(worker)
+	}
+	//goruntine分配任务
+	go ts.assignTasks()
+	//goruntine分配结果
+	ts.resultWg.Add(1)
+	go ts.processResults()
+
+	fmt.Println("Start()*** [FileTaskScheduler]FileTaskScheduler already started ***")
+	ts.stopped = false
+}
+
+func (ts *FileTaskScheduler) Stop() {
+	fmt.Println("Stop()*** [FileTaskScheduler]FileTaskScheduler stoping... ***")
+	//关闭stopChan通道,assignTasks不再分配任务
+	fmt.Println("Stop()*** [FileTaskScheduler] - closed stopChan")
+	close(ts.stopChan)
+
+	//关闭taskChan通道,worker不再处理任务
+	fmt.Println("Stop()*** [FileTaskScheduler] - closed taskChan")
+	close(ts.taskChan)
+
+	//等待所有worker退出
+	ts.WorkerWg.Wait()
+	fmt.Println("Stop()*** [FileTaskScheduler] - all worker exited")
+
+	time.Sleep(time.Millisecond * 100)
+	//关闭resultChan通道,等待processResults自然退出
+	close(ts.resultChan)
+	fmt.Println("Stop()*** [FileTaskScheduler] - closed resultChan")
+	ts.resultWg.Wait()
+	fmt.Println("Stop()*** [FileTaskScheduler]FileTaskScheduler already stopeped ***")
+	ts.stopped = true
+}
+
+func (ts *FileTaskScheduler) AddTask(task *FileTask) {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	if ts.stopped {
+		return
+	}
+	ts.fileTaskQueue = append(ts.fileTaskQueue, task)
+	ts.taskStatus[task.ID()] = TaskNotStarted
+}
+
+// GetTaskStatus 获取任务状态
+func (ts *FileTaskScheduler) GetTaskStatus(taskID string) TaskStatus {
+	// 从map或sync.Map中获取任务状态
+	if _, exists := ts.finishedTask.Load(taskID); exists {
+		return TaskFinished
+	}
+
+	ts.mu.RLock()
+	defer ts.mu.RUnlock()
+
+	status, exists := ts.taskStatus[taskID]
+	if !exists {
+		return TaskFinished
+	}
+	return status
+}
+
+// PrintStats 打印统计信息
+func (ts *FileTaskScheduler) PrintStats() {
+	var sb strings.Builder
+	sb.WriteString("\n******* FileTaskScheduler Stats *******\n")
+
+	ts.mu.RLock()
+	queueLen := len(ts.fileTaskQueue)
+
+	// 创建worker的快照，避免长时间持有锁
+	workerSnapshots := make([]struct {
+		ID     string
+		Status WorkerStatus
+		Task   string
+	}, len(ts.workerPool))
+
+	for i, worker := range ts.workerPool {
+		worker.mu.RLock()
+		taskStr := "no task"
+		if worker.Task != nil {
+			taskStr = worker.Task.ID()
+		}
+		workerSnapshots[i] = struct {
+			ID     string
+			Status WorkerStatus
+			Task   string
+		}{
+			ID:     worker.ID,
+			Status: worker.GetStatus(),
+			Task:   taskStr,
+		}
+		worker.mu.RUnlock() // 立即解锁，不要使用defer
+	}
+	ts.mu.RUnlock()
+
+	sb.WriteString(fmt.Sprintf("***  len(TaskQueue): %2d \n", queueLen))
+	// 打印快照
+	for _, ws := range workerSnapshots {
+		str := fmt.Sprintf("*** [W] %s status: %s, task: %s\n", ws.ID, ws.Status, ws.Task)
+		sb.WriteString(str)
+	}
+	sb.WriteString("******* FileTaskScheduler Stats *******\n\n")
+
+	fmt.Print(sb.String())
+}
+
+// assignTasks 分配任务给工作线程
+func (ts *FileTaskScheduler) assignTasks() {
+	for {
+		select {
+		case <-ts.stopChan:
+			fmt.Println("*** [FileTaskScheduler]FileTaskScheduler stop assign tasks ***")
+			return
+		default:
+			var idleWorker *FileWorker
+			for _, worker := range ts.workerPool {
+				if worker.GetStatus() == WorkerIdle {
+					idleWorker = worker
+					break
+				}
+			}
+			//有空闲的worker和task队列才分配任务
+			ts.mu.Lock()
+			if idleWorker != nil && len(ts.fileTaskQueue) > 0 {
+				task := ts.fileTaskQueue[0]
+				ts.fileTaskQueue = ts.fileTaskQueue[1:]
+				//写入task到通道
+				ts.taskChan <- task
+			}
+			ts.mu.Unlock()
+		}
+	}
+}
+
+// processResults 处理任务结果
+func (ts *FileTaskScheduler) processResults() {
+	for task := range ts.resultChan {
+		ts.mu.Lock()
+
+		task.SetStatus(TaskFinished)
+		ts.taskStatus[task.ID()] = TaskFinished
+		ts.finishedTask.Store(task.ID(), task)
+
+		ts.mu.Unlock()
+	}
+	fmt.Println("*** [FileTaskScheduler]FileTaskScheduler stop process results ***")
+	ts.resultWg.Done()
+}
+
+func main() {
+	// 初始化调度器，3个工作线程
+	scheduler := NewFileTaskScheduler(3)
+
+	// 持续添加任务
+	go func() {
+		i := 0
+		for {
+			task := &FileTask{
+				id:          fmt.Sprintf("Task-%08d", i),
+				FilePath:    fmt.Sprintf("/d/files/file%08d.txt", i),
+				status:      TaskNotStarted,
+				CreatedTime: time.Now(),
+			}
+			scheduler.AddTask(task)
+			i++
+			time.Sleep(time.Millisecond * 20)
+		}
+	}()
+
+	// 确保初始化只执行一次
+	scheduler.once.Do(func() {
+		scheduler.Start()
+	})
+
+	// 定时打印状态:每1s
+	ticker := time.NewTicker(1 * time.Second)
+	defer ticker.Stop()
+	go func() {
+		for range ticker.C {
+			scheduler.PrintStats()
+		}
+	}()
+
+	// 等待一段时间让任务执行
+	time.Sleep(10 * time.Second)
+	// 停止调度器
+	scheduler.Stop()
+
+	// 检查已完成任务数
+	count := 0
+	scheduler.finishedTask.Range(func(key, value interface{}) bool {
+		count++
+		return true
+	})
+	fmt.Printf("Finished task num:%d", count)
+
+	// // 检查任务状态
+	// fmt.Println("\n检查任务状态\n")
+	// for i := 0; i < 10; i++ {
+	// 	taskID := fmt.Sprintf("Task-%08d", i)
+	// 	status := scheduler.GetTaskStatus(taskID)
+	// 	fmt.Printf("Task %s status: %s\n", taskID, status)
+	// }
+
+	// fmt.Println("\n从sync.Map中读取已完成任务\n")
+	// // 从sync.Map中读取已完成任务
+	// scheduler.finishedTask.Range(func(key, value interface{}) bool {
+	// 	fmt.Printf("Completed task: %v\n", key)
+	// 	return true
+	// })
+}

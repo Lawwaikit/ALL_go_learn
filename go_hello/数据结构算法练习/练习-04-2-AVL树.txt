@@ -1,0 +1,500 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+)
+
+type (
+	Node struct {
+		value  int
+		left   *Node
+		right  *Node
+		parent *Node
+		height int
+	}
+	AVLTree struct {
+		root *Node
+	}
+)
+
+func (node Node) String() string {
+	//left, right, parent := "nil", "nil", "nil"
+	//if node.left != nil {
+	//	left = fmt.Sprintf("%v", node.left.value)
+	//}
+	//if node.right != nil {
+	//	right = fmt.Sprintf("%v", node.right.value)
+	//}
+	//if node.Parent != nil {
+	//	parent = fmt.Sprintf("%v", node.Parent.value)
+	//}
+	//return fmt.Sprintf("{Val:%s, left:%s, Right:%s, Parent:%s}", node.value, left, right, parent)
+	return fmt.Sprintf("{Val:%+v}", node.value)
+}
+
+// NewAVLTree  构造泛型AVL树
+func NewAVLTree() *AVLTree {
+	avl := &AVLTree{}
+	return avl
+}
+
+// Insert 插入节点
+func (tree *AVLTree) Insert(value int) (*Node, bool) {
+	var newNode *Node
+	var flag bool
+
+	var insertHelper func(node *Node, val int) *Node
+	insertHelper = func(node *Node, val int) *Node {
+		if node == nil {
+			newNode = &Node{value: val, height: 1}
+			flag = true
+			return newNode
+		}
+		/* 1. 查找插入位置并插入节点 */
+		if val < node.value {
+			node.left = insertHelper(node.left, val)
+			node.left.parent = node
+		} else if val > node.value {
+			node.right = insertHelper(node.right, val)
+			node.right.parent = node
+		} else {
+			// 重复节点不插入，直接返回
+			return node
+		}
+		// 更新节点高度
+		tree.updateHeight(node)
+		/* 2. 执行旋转操作，使该子树重新恢复平衡 */
+		parent := node.parent
+		node = tree.rotate(node)
+		node.parent = parent
+		// 返回子树的根节点
+		return node
+	}
+
+	tree.root = insertHelper(tree.root, value)
+	return newNode, flag
+}
+
+// Delete 删除节点
+func (tree *AVLTree) Delete(value int) bool {
+	var flag bool
+
+	var deleteHelper func(node *Node, val int) *Node
+	deleteHelper = func(node *Node, val int) *Node {
+		if node == nil {
+			return nil
+		}
+		/* 1. 查找节点并删除 */
+		if val < node.value {
+			node.left = deleteHelper(node.left, val)
+			if node.left != nil {
+				node.left.parent = node
+			}
+		} else if val > node.value {
+			node.right = deleteHelper(node.right, val)
+			if node.right != nil {
+				node.right.parent = node
+			}
+
+		} else {
+			flag = true
+			// val==node.value, node为要删除的节点
+			if node.left == nil && node.right == nil {
+				// 子节点数量 = 0 ，直接删除 node 并返回
+				return nil
+			} else if node.left == nil {
+				//左子为空,使用右子替换node
+				parent := node.parent
+				child := node.right
+				node = child
+				node.parent = parent
+			} else if node.right == nil {
+				//右为空,使用左子替换node
+				parent := node.parent
+				child := node.left
+				node = child
+				node.parent = parent
+			} else {
+				// 子节点数量 = 2 ，则将直接后继删除，并用该节点替换当前节点
+				successor := node.right
+				for successor.left != nil {
+					successor = successor.left
+				}
+				node.right = deleteHelper(node.right, successor.value)
+				node.right.parent = node
+				node.value = successor.value
+			}
+		}
+		// 更新节点高度
+		tree.updateHeight(node)
+		/* 2. 执行旋转操作，使该子树重新恢复平衡 */
+		parent := node.parent
+		node = tree.rotate(node)
+		node.parent = parent
+		// 返回子树的根节点
+		return node
+	}
+
+	tree.root = deleteHelper(tree.root, value)
+	return flag
+}
+
+// Search 查找节点
+func (tree *AVLTree) Search(value int) (*Node, bool) {
+	// 树为空
+	if tree.root == nil {
+		return nil, false
+	}
+	// 树不为空
+	curr := tree.root
+	for curr != nil {
+		if curr.value == value {
+			return curr, true
+		} else if value < curr.value {
+			// 查找值较小，往左查找
+			curr = curr.left
+		} else {
+			// 查找值较大，往右查找
+			curr = curr.right
+		}
+	}
+	return nil, false
+}
+
+// shiftNode 删除节点所需的辅助函数,用于把节点u替换成v
+// v可以是空指针,即删除叶子节点u,此时就是u的父节点的left或right置为空
+// 此方法不修改u,v的子节点
+func (tree *AVLTree) shiftNode(u, v *Node) {
+	// 先把u的位置换成v(修改树根或u.parent的child)
+	if u.parent == nil {
+		// u是根节点
+		tree.root = v
+	} else if u == u.parent.left {
+		u.parent.left = v
+	} else {
+		u.parent.right = v
+	}
+	if v != nil {
+		// 修改v的parent为原u的parent
+		v.parent = u.parent
+	}
+}
+
+// InOrderTraversal 中序遍历
+func (tree *AVLTree) InOrderTraversal() []int {
+	result := make([]int, 0)
+	if tree.root == nil {
+		return result
+	}
+	var traversalFunc func(node *Node)
+	traversalFunc = func(node *Node) {
+		if node == nil {
+			return
+		}
+		//中序遍历
+		traversalFunc(node.left)
+		result = append(result, node.value)
+		traversalFunc(node.right)
+	}
+	traversalFunc(tree.root)
+	return result
+}
+
+// PreOrderTraversal 前序遍历
+func (tree *AVLTree) PreOrderTraversal() []int {
+	result := make([]int, 0)
+	if tree.root == nil {
+		return result
+	}
+	var traversalFunc func(node *Node)
+	traversalFunc = func(node *Node) {
+		if node == nil {
+			return
+		}
+		// 前序遍历
+		result = append(result, node.value)
+		traversalFunc(node.left)
+		traversalFunc(node.right)
+	}
+	traversalFunc(tree.root)
+	return result
+}
+
+// PostOrderTraversal 后序遍历
+func (tree *AVLTree) PostOrderTraversal() []int {
+	result := make([]int, 0)
+	if tree.root == nil {
+		return result
+	}
+	var traversalFunc func(node *Node)
+	traversalFunc = func(node *Node) {
+		if node == nil {
+			return
+		}
+		// 后序遍历
+		traversalFunc(node.left)
+		traversalFunc(node.right)
+		result = append(result, node.value)
+	}
+	traversalFunc(tree.root)
+	return result
+}
+
+// LevelOrderTraversal 层序遍历
+func (tree *AVLTree) LevelOrderTraversal() [][]int {
+	// 记录每个节点所在层数
+	type NodeDepth struct {
+		Node  *Node
+		Depth int
+	}
+	nodeQueue := make([]NodeDepth, 0)
+	result := make([][]int, 0)
+
+	var traversalFunc func(node *Node, currDepth int)
+	traversalFunc = func(node *Node, currDepth int) {
+		if node == nil {
+			return
+		}
+		//记录节点和层数
+		nodeQueue = append(nodeQueue, NodeDepth{Node: node, Depth: currDepth})
+		traversalFunc(node.left, currDepth+1)
+		traversalFunc(node.right, currDepth+1)
+	}
+	traversalFunc(tree.root, 1)
+
+	for _, ele := range nodeQueue {
+		depth := ele.Depth
+		if len(result) < depth {
+			result = append(result, make([]int, 0))
+		}
+		result[depth-1] = append(result[depth-1], ele.Node.value)
+	}
+	return result
+}
+
+// GetPredecessor 获取某个节点的前驱
+func (tree *AVLTree) GetPredecessor(node *Node) *Node {
+	if node == nil {
+		return nil
+	}
+	if node.left != nil {
+		curr := node.left
+		for curr.right != nil {
+			curr = curr.right
+		}
+		return curr
+	}
+	parent := node.parent
+	for parent != nil && node == parent.left {
+		node, parent = parent, parent.parent
+	}
+	return parent
+}
+
+// GetSuccessor 获取某个节点的后继
+func (tree *AVLTree) GetSuccessor(node *Node) *Node {
+	if node == nil {
+		return nil
+	}
+	if node.right != nil {
+		curr := node.right
+		for curr.left != nil {
+			curr = curr.left
+		}
+		return curr
+	}
+	parent := node.parent
+	for parent != nil && node == parent.right {
+		node, parent = parent, parent.parent
+	}
+	return parent
+}
+
+// 获取节点高度
+func (tree *AVLTree) height(node *Node) int {
+	// 空节点高度为0 ，叶节点高度为 1
+	if node != nil {
+		return node.height
+	}
+	return 0
+}
+
+// 更新节点高度
+func (tree *AVLTree) updateHeight(node *Node) {
+	lh := tree.height(node.left)
+	rh := tree.height(node.right)
+	// 节点高度等于最高子树高度 + 1
+	if lh > rh {
+		node.height = lh + 1
+	} else {
+		node.height = rh + 1
+	}
+}
+
+// 获取平衡因子
+func (tree *AVLTree) balanceFactor(node *Node) int {
+	// 空节点平衡因子为 0
+	if node == nil {
+		return tree.height(node)
+	} else {
+		// 节点平衡因子 = 左子树高度 - 右子树高度
+		return tree.height(node.left) - tree.height(node.right)
+	}
+}
+
+func (tree *AVLTree) isBalance() bool {
+	var isbalance func(node *Node) bool
+	isbalance = func(node *Node) bool {
+		if node == nil {
+			//空节点
+			return true
+		} else if node.left == nil && node.right == nil {
+			//叶子节点
+			return true
+		} else if node.left == nil {
+			//左空 右不空
+			return node.right.height == 1
+		} else if node.right == nil {
+			//左不空 右空
+			return node.left.height == 1
+		} else {
+			//没有空子,需递归判断左右 且 左右高度差<=1
+			bf := tree.balanceFactor(node)
+			return isbalance(node.left) && isbalance(node.right) && -1 <= bf && bf <= 1
+		}
+	}
+	return isbalance(tree.root)
+}
+
+// CheckTreeLine 检查树的各节点之间的父子连接是否正确
+// 此方法可以检查insert或delete操作是否正确
+func (tree *AVLTree) CheckTreeLine() bool {
+	var checkNode func(*Node) bool
+	checkNode = func(node *Node) bool {
+		if node == nil {
+			return true
+		}
+		left, right := true, true
+		if node.left != nil {
+			left = node.left.parent == node && checkNode(node.left)
+		}
+		if node.right != nil {
+			right = node.right.parent == node && checkNode(node.right)
+		}
+		return left && right
+	}
+	return checkNode(tree.root) && tree.root.parent == nil
+}
+
+// PrintInOrder 中序打印
+func (tree *AVLTree) PrintInOrder() {
+	result := tree.InOrderTraversal()
+	fmt.Println("PrintInOrder:", result)
+}
+
+// PrintTree 层级打印或结构可视化（可选）
+func (tree *AVLTree) PrintTree() {
+	var printTree func(node *Node, depth int)
+	printTree = func(node *Node, depth int) {
+		if node == nil {
+			return
+		}
+		printTree(node.right, depth+1)
+		fmt.Printf("%s%v(h=%d)\n", strings.Repeat("    ", depth), node.value, node.height)
+		printTree(node.left, depth+1)
+	}
+
+	fmt.Println("Tree Structure:")
+	printTree(tree.root, 0)
+	fmt.Println()
+}
+
+// 右旋
+func (tree *AVLTree) rightRotate(node *Node) *Node {
+	child := node.left
+	grandChild := child.right
+	// 以 child 为原点，将 node 向右旋转
+	child.right = node
+	node.left = grandChild
+	//更新parent
+	node.parent = child
+	if grandChild != nil {
+		grandChild.parent = node
+	}
+	// 更新节点高度
+	tree.updateHeight(node)
+	tree.updateHeight(child)
+	// 返回旋转后子树的根节点
+	return child
+}
+
+func (tree *AVLTree) leftRotate(node *Node) *Node {
+	child := node.right
+	grandChild := child.left
+	// 以 child 为原点，将 node 向右旋转
+	child.left = node
+	node.right = grandChild
+	//更新parent
+	node.parent = child
+	if grandChild != nil {
+		grandChild.parent = node
+	}
+	// 更新节点高度
+	tree.updateHeight(node)
+	tree.updateHeight(child)
+	// 返回旋转后子树的根节点
+	return child
+}
+func (tree *AVLTree) rotate(node *Node) *Node {
+	// 获取节点 node 的平衡因子
+	bf := tree.balanceFactor(node)
+	//左偏树
+	if bf > 1 {
+		bf2 := tree.balanceFactor(node.left)
+		if bf2 >= 0 {
+			//左左,右旋
+			return tree.rightRotate(node)
+		} else {
+			//左右,先左旋后右旋
+			node.left = tree.leftRotate(node.left)
+			node.left.parent = node
+			return tree.rightRotate(node)
+		}
+	}
+	//右偏树
+	if bf < -1 {
+		bf2 := tree.balanceFactor(node.right)
+		if bf2 <= 0 {
+			//右右,左旋
+			return tree.leftRotate(node)
+		} else {
+			//右左,先右旋后左旋
+			node.right = tree.rightRotate(node.right)
+			node.right.parent = node
+			return tree.leftRotate(node)
+		}
+	}
+	// 平衡树，无须旋转，直接返回
+	return node
+}
+
+func main() {
+	tree := &AVLTree{}
+	for _, v := range []int{30, 20, 10, 25, 40, 50} {
+		tree.Insert(v)
+		tree.CheckTreeLine()
+	}
+	fmt.Println(tree.CheckTreeLine(), tree.isBalance())
+	tree.PrintInOrder()
+	fmt.Println(tree.LevelOrderTraversal())
+	tree.PrintTree()
+
+	tree.Delete(30)
+	tree.PrintTree()
+	fmt.Println(tree.CheckTreeLine(), tree.isBalance())
+
+	tree.Delete(50)
+	tree.PrintTree()
+	fmt.Println(tree.CheckTreeLine(), tree.isBalance())
+}

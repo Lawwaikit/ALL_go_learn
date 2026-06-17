@@ -1,0 +1,94 @@
+package main
+
+import "fmt"
+
+type UnionFind[T comparable] struct {
+	parent map[T]T   // 每个元素指向其父节点
+	rank   map[T]int // 用于优化合并（按秩合并）
+}
+
+// NewUnionFind 创建新的并查集
+func NewUnionFind[T comparable]() *UnionFind[T] {
+	return &UnionFind[T]{
+		parent: make(map[T]T),
+		rank:   make(map[T]int),
+	}
+}
+
+// MakeSet 把元素 x 初始化为一个集合
+func (uf *UnionFind[T]) MakeSet(x T) {
+	uf.parent[x] = x
+	uf.rank[x] = 1
+}
+
+// Find  查找 x 所属集合代表
+func (uf *UnionFind[T]) Find(x T) T {
+	if uf.parent[x] != x {
+		uf.parent[x] = uf.Find(uf.parent[x]) // 路径压缩！
+	}
+	return uf.parent[x]
+}
+
+// Union 合并 x 和 y 所在的集合
+func (uf *UnionFind[T]) Union(x, y T) {
+	rootX := uf.Find(x)
+	rootY := uf.Find(y)
+	if rootX == rootY {
+		return
+	}
+
+	if uf.rank[rootX] == uf.rank[rootY] {
+		// rootX,rootY秩相等
+		uf.parent[rootX] = rootY
+		uf.rank[rootY] += 1
+
+	} else if uf.rank[rootX] < uf.rank[rootY] {
+		//rootX的根秩小
+		uf.parent[rootX] = rootY
+	} else {
+		uf.parent[rootY] = rootX
+		//rootY的根秩小
+	}
+}
+
+// Connected 判断是否属于同一集合
+func (uf *UnionFind[T]) Connected(x, y T) bool {
+	return uf.Find(x) == uf.Find(y)
+}
+
+func findCircleNum(isConnected [][]int) int {
+	n := len(isConnected)
+	uf := NewUnionFind[int]()
+
+	for i := 0; i < n; i++ {
+		uf.MakeSet(i)
+	}
+
+	for i := 0; i < n; i++ {
+		for j := i + 1; j < n; j++ {
+			if isConnected[i][j] == 1 {
+				uf.Union(i, j)
+			}
+		}
+	}
+
+	// 用 map 去重 root，统计朋友圈数
+	rootSet := make(map[int]struct{})
+	for i := 0; i < n; i++ {
+		root := uf.Find(i)
+		rootSet[root] = struct{}{}
+	}
+
+	return len(rootSet)
+}
+
+func main() {
+	isConnected := [][]int{
+		{1, 1, 0},
+		{1, 1, 0},
+		{0, 0, 1},
+	}
+
+	count := findCircleNum(isConnected)
+	fmt.Println("朋友圈数量:", count) // 输出: 2
+}

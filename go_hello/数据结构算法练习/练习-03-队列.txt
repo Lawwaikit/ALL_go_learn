@@ -1,0 +1,78 @@
+package main
+
+import "fmt"
+
+type Queue[T any] struct {
+	elements []T
+}
+
+// Enqueue 入队
+func (q *Queue[T]) Enqueue(val T) {
+	q.elements = append(q.elements, val)
+}
+
+// Dequeue 出队
+func (q *Queue[T]) Dequeue() (T, bool) {
+	if len(q.elements) == 0 {
+		var zero T
+		return zero, false
+	}
+	first := q.elements[0]
+	q.elements = q.elements[1:]
+	return first, true
+}
+
+// Front 获取队首元素
+func (q *Queue[T]) Front() (T, bool) {
+	if len(q.elements) == 0 {
+		var zero T
+		return zero, false
+	}
+	first := q.elements[0]
+	return first, true
+}
+
+// Size 队列大小
+func (q *Queue[T]) Size() int {
+	return len(q.elements)
+}
+
+// IsEmpty 是否为空
+func (q *Queue[T]) IsEmpty() bool {
+	return len(q.elements) == 0
+}
+
+// Clear 清空队列
+func (q *Queue[T]) Clear() {
+	q.elements = make([]T, 0)
+}
+
+func NewQueue[T any]() *Queue[T] {
+	q := &Queue[T]{
+		elements: make([]T, 0),
+	}
+	return q
+}
+func main() {
+	// 测试float64类型队列
+	floatQueue := NewQueue[float64]()
+	floatQueue.Enqueue(1.1)
+	floatQueue.Enqueue(2.2)
+	floatQueue.Enqueue(3.3)
+
+	fmt.Println("Float Queue Size:", floatQueue.Size()) // 应输出 3
+	val, ok := floatQueue.Front()
+	fmt.Println("Float Queue Front:", val, ok) // 应输出 1.1, true
+
+	// 测试自定义类型队列
+	type Person struct {
+		Name string
+		Age  int
+	}
+	personQueue := NewQueue[Person]()
+	personQueue.Enqueue(Person{"Alice", 25})
+	personQueue.Enqueue(Person{"Bob", 30})
+
+	p, ok := personQueue.Dequeue()
+	fmt.Println("Person Queue Dequeue:", p, ok) // 应输出 {Alice 25}, true
+}

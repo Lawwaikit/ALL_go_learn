@@ -1,0 +1,188 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+)
+
+type (
+	Node struct {
+		key   int
+		value int
+		freq  int
+		prev  *Node
+		next  *Node
+	}
+	DLinkedList struct {
+		head *Node
+		tail *Node
+		size int
+	}
+	LFUCache struct {
+		capacity   int
+		minFreq    int
+		keyToNode  map[int]*Node
+		freqToList map[int]*DLinkedList
+	}
+)
+
+func (n Node) String() string {
+	return fmt.Sprintf("{K:%d, V:%d, F:%d}", n.key, n.value, n.freq)
+}
+func (l *DLinkedList) String() string {
+	var sb strings.Builder
+	sb.WriteString("[")
+	for curr := l.head.next; curr != nil && curr != l.tail; curr = curr.next {
+		sb.WriteString(fmt.Sprintf("%s", curr))
+		if curr.next != l.tail {
+			sb.WriteString(" -> ")
+		}
+	}
+	sb.WriteString(fmt.Sprintf("] size:%d", l.size))
+	return sb.String()
+
+}
+
+// Push 新增节点放到链表头部,头部代表插入时间最新
+func (l *DLinkedList) Push(node *Node) {
+	head := l.head
+	first := head.next
+	head.next, node.prev = node, head
+	node.next, first.prev = first, node
+	l.size++
+}
+
+// Pop 移除链表尾端节点,尾端代表插入时间最旧
+func (l *DLinkedList) Pop() (*Node, bool) {
+	last := l.tail.prev
+	if last == l.head {
+		return nil, false
+	}
+	return l.Remove(last)
+}
+
+// Remove 链表中移除指定节点
+func (l *DLinkedList) Remove(node *Node) (*Node, bool) {
+	//找到节点
+	curr := l.head.next
+	for curr != l.tail {
+		if curr == node {
+			//移除节点
+			prev := curr.prev
+			next := curr.next
+			prev.next, next.prev = next, prev
+			l.size--
+			return curr, true
+		}
+		curr = curr.next
+	}
+	return nil, false
+}
+
+// IsEmpty 判断链表是否为空
+func (l *DLinkedList) IsEmpty() bool {
+	return l.size == 0
+}
+
+func NewNode(key, value int) *Node {
+	return &Node{
+		key:   key,
+		value: value,
+		freq:  1,
+	}
+}
+func NewDLinkedList() *DLinkedList {
+	dll := &DLinkedList{
+		head: &Node{},
+		tail: &Node{},
+	}
+	dll.head.next = dll.tail
+	dll.tail.prev = dll.head
+	return dll
+}
+
+func NewLFUCache(capacity int) *LFUCache {
+	cache := &LFUCache{
+		capacity:   capacity,
+		minFreq:    0,
+		keyToNode:  make(map[int]*Node),
+		freqToList: make(map[int]*DLinkedList),
+	}
+	return cache
+}
+
+func (c *LFUCache) Get(key int) (int, bool) {
+	//1.根据key找到node, 增加freq
+	node, ok := c.keyToNode[key]
+	if !ok {
+		return -1, false
+	}
+	node.freq += 1
+	//2.freqToList里面node移动到新的链表,同时维护minFreq
+	dll := c.getDLinkedListByFreq(node.freq - 1)
+	dll.Remove(node)
+	if dll.IsEmpty() {
+		c.minFreq++
+	}
+	c.getDLinkedListByFreq(node.freq).Push(node)
+
+	return node.value, true
+}
+
+func (c *LFUCache) Put(key int, value int) {
+	if node, ok := c.keyToNode[key]; ok {
+		// key 已存在 → 相当于更新值 + 提升频率（复用 Get）
+		node.value = value
+		c.Get(key)
+		return
+	}
+	//1.创建node, freq=1,
+	node := NewNode(key, value)
+	c.minFreq = 1
+	//2.node放入keyToNode和链表, 记录minFreq=1
+	c.keyToNode[key] = node
+	c.getDLinkedListByFreq(1).Push(node)
+
+	//3.如达到cap,淘汰掉最小频率 + 最旧节点(链表末端)
+	if len(c.keyToNode) > c.capacity {
+		old, _ := c.getDLinkedListByFreq(c.minFreq).Pop()
+		delete(c.keyToNode, old.key)
+	}
+}
+
+func (c *LFUCache) getDLinkedListByFreq(freq int) *DLinkedList {
+	dLinkedList, ok := c.freqToList[freq]
+	if dLinkedList == nil || !ok {
+		dLinkedList = NewDLinkedList()
+		c.freqToList[freq] = dLinkedList
+	}
+	return dLinkedList
+}
+
+func (c *LFUCache) DebugPrint() {
+	var sb strings.Builder
+	sb.WriteString("******LFU stat\n")
+	sb.WriteString(fmt.Sprintf("capacity: %d\n", c.capacity))
+	sb.WriteString("keyToNode:{\n")
+	for k, v := range c.keyToNode {
+		sb.WriteString(fmt.Sprintf("  key:%d, Node:%s\n", k, v))
+	}
+	sb.WriteString("}\nftl:{\n")
+	for k, v := range c.freqToList {
+		sb.WriteString(fmt.Sprintf("  Freq:%d, List:%s\n", k, v))
+	}
+	sb.WriteString("}\n******LFU stat\n")
+	fmt.Println(sb.String())
+}
+
+func main() {
+	cache := NewLFUCache(2)
+	cache.Put(1, 10)
+	cache.Put(2, 20)
+	cache.Get(1)              // freq(1)=2
+	cache.Put(3, 30)          // 淘汰 key=2（freq=1）
+	fmt.Println(cache.Get(2)) // -1
+	fmt.Println(cache.Get(3)) // 30
+	fmt.Println(cache.Get(1)) // 10
+
+}

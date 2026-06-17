@@ -1,0 +1,105 @@
+package main
+
+import "fmt"
+
+type MinHeap struct {
+	elements []int
+}
+
+// Insert 插入元素
+func (h *MinHeap) Insert(curr int) {
+	h.elements = append(h.elements, curr)
+	h.heapifyUp(len(h.elements) - 1)
+}
+
+// ExtractMin 提取最小值
+func (h *MinHeap) ExtractMin() (int, bool) {
+	if h.IsEmpty() {
+		return 0, false
+	}
+	result := h.elements[0]
+	first := h.elements[len(h.elements)-1]
+	h.elements[0] = first
+	h.elements = h.elements[:len(h.elements)-1]
+	h.heapifyDown(0)
+	return result, true
+}
+
+// PeekMin 查看最小值
+func (h *MinHeap) PeekMin() (int, bool) {
+	if h.IsEmpty() {
+		return 0, false
+	}
+	return h.elements[0], true
+}
+
+// Size 堆大小
+func (h *MinHeap) Size() int {
+	return len(h.elements)
+}
+
+// IsEmpty 是否为空
+func (h *MinHeap) IsEmpty() bool {
+	return h.Size() == 0
+}
+
+func (h *MinHeap) heapifyUp(idx int) bool {
+	for idx > 0 {
+		parIdx := (idx - 1) / 2
+		if h.elements[idx] >= h.elements[parIdx] {
+			break
+		}
+		h.elements[idx], h.elements[parIdx] = h.elements[parIdx], h.elements[idx]
+		idx = parIdx
+	}
+	return true
+}
+
+func (h *MinHeap) heapifyDown(idx int) bool {
+	for idx < len(h.elements) {
+		leftIdx := idx*2 + 1
+		rightIdx := idx*2 + 2
+		smallestIdx := idx
+		if leftIdx < len(h.elements) && h.elements[leftIdx] < h.elements[idx] {
+			//如果左子较小
+			smallestIdx = leftIdx
+		}
+		if rightIdx < len(h.elements) && h.elements[rightIdx] < h.elements[idx] {
+			//如果右子较小
+			smallestIdx = rightIdx
+		}
+		if smallestIdx == idx {
+			// 根小
+			break
+		}
+		h.elements[idx], h.elements[smallestIdx] = h.elements[smallestIdx], h.elements[idx]
+		idx = smallestIdx
+	}
+	return true
+}
+
+func main() {
+	h := &MinHeap{}
+
+	h.Insert(5)
+	h.Insert(3)
+	h.Insert(8)
+	h.Insert(1)
+
+	fmt.Println("Min:", must(h.PeekMin())) // 应该是 1
+	fmt.Println("Size:", h.Size())         // 应该是 4
+
+	fmt.Println("ExtractMin:", must(h.ExtractMin())) // 1
+	fmt.Println("ExtractMin:", must(h.ExtractMin())) // 3
+
+	h.Insert(2)
+	fmt.Println("Min:", must(h.PeekMin())) // 应该是 2
+}
+
+// 帮助函数：处理错误
+func must(curr int, ok bool) int {
+	if !ok {
+		panic(ok)
+	}
+	return curr
+}

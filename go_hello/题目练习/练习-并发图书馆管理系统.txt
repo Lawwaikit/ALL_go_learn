@@ -1,0 +1,532 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+)
+
+// 图书结构体
+type Book struct {
+	ISBN      string
+	Title     string
+	Author    string
+	Copies    int        // 总副本数
+	Available int        // 可用副本数
+	mu        sync.Mutex // 每本书的独立锁
+}
+
+// 用户结构体
+type User struct {
+	ID   string
+	Name string
+}
+
+// 借阅记录
+type BorrowRecord struct {
+	RecordID string
+	UserID   string
+	BookISBN string
+	Borrowed time.Time
+	Returned time.Time    // 如果为零值表示尚未归还
+	Status   BorrowStatus // 新增状态字段
+
+}
+type BorrowStatus int
+
+const (
+	Active BorrowStatus = iota
+	Returned
+)
+
+// 图书馆系统
+type Library struct {
+	books   map[string]*Book // ISBN -> Book
+	users   map[string]*User // UserID -> User
+	records []BorrowRecord   // 所有借阅记录
+	// 通道系统
+	requests chan BorrowRequest // 借阅/归还请求通道
+	reports  chan ReportRequest // 报告请求通道
+	// 并发控制
+	mu     sync.RWMutex   // 保护共享数据
+	wg     sync.WaitGroup // 等待组
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+// 借阅请求类型
+type BorrowAction int
+
+const (
+	Borrow BorrowAction = iota
+	Return
+)
+
+// 借阅请求结构
+type BorrowRequest struct {
+	Action   BorrowAction
+	UserID   string
+	BookISBN string
+	Response chan BorrowResult
+}
+
+// 借阅结果
+type BorrowResult struct {
+	Success bool
+	Message string
+}
+
+// 报告请求类型
+type ReportType int
+
+const (
+	BookReport ReportType = iota
+	UserReport
+	LibraryReport
+)
+
+// 报告请求结构
+type ReportRequest struct {
+	Type     ReportType
+	Data     string // ISBN或UserID
+	Response chan interface{}
+}
+
+// 创建新书
+func NewBook(isbn, title, author string, copies int) *Book {
+	return &Book{
+		ISBN:      isbn,
+		Title:     title,
+		Author:    author,
+		Copies:    copies,
+		Available: copies,
+	}
+}
+
+// 创建新用户
+func NewUser(id, name string) *User {
+	return &User{
+		ID:   id,
+		Name: name,
+	}
+}
+
+// 创建图书馆
+func NewLibrary() *Library {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Library{
+		books:    make(map[string]*Book),
+		users:    make(map[string]*User),
+		records:  make([]BorrowRecord, 0),
+		requests: make(chan BorrowRequest, 100),
+		reports:  make(chan ReportRequest, 50),
+		ctx:      ctx,
+		cancel:   cancel,
+	}
+}
+
+// 添加书籍到图书馆
+func (l *Library) AddBook(book *Book) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.books[book.ISBN] = book
+}
+
+// 添加用户到图书馆
+func (l *Library) AddUser(user *User) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.users[user.ID] = user
+}
+
+// 启动图书馆服务
+func (l *Library) Start() {
+	for i := 0; i < 2; i++ {
+		go l.processRequests()
+		l.wg.Add(1)
+	}
+
+}
+
+// 停止图书馆服务
+func (l *Library) Stop() {
+	// 取消上下文，通知所有协程停止
+	l.cancel()
+	// 关闭通道
+	close(l.requests)
+	close(l.reports)
+	// 等待所有处理完成
+	l.wg.Wait()
+	fmt.Println("图书馆服务已停止")
+}
+
+// 借阅书籍
+func (l *Library) BorrowBook(userID, isbn string) BorrowResult {
+	request := BorrowRequest{
+		Action:   Borrow,
+		UserID:   userID,
+		BookISBN: isbn,
+		Response: make(chan BorrowResult),
+	}
+	l.requests <- request
+	return <-request.Response
+}
+
+// 归还书籍
+func (l *Library) ReturnBook(userID, isbn string) BorrowResult {
+	request := BorrowRequest{
+		Action:   Return,
+		UserID:   userID,
+		BookISBN: isbn,
+		Response: make(chan BorrowResult),
+	}
+	l.requests <- request
+	return <-request.Response
+}
+
+// 获取用户当前借阅的书籍
+func (l *Library) GetUserBorrowedBooks(userID string) ([]string, error) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+
+	if _, exists := l.users[userID]; !exists {
+		return nil, fmt.Errorf("用户不存在")
+	}
+
+	var borrowedBooks []string
+	for _, record := range l.records {
+		if record.UserID == userID && record.Status == Active {
+			borrowedBooks = append(borrowedBooks, record.BookISBN)
+		}
+	}
+	return borrowedBooks, nil
+}
+
+// 获取用户的完整借阅历史
+func (l *Library) GetUserBorrowHistory(userID string) ([]BorrowRecord, error) {
+	// 实现类似GetUserBorrowedBooks，返回完整记录而非只是ISBN
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+
+	if _, exists := l.users[userID]; !exists {
+		return nil, fmt.Errorf("用户ID %s 不存在", userID)
+	}
+
+	result := make([]BorrowRecord, 0)
+	for _, record := range l.records {
+		if record.UserID == userID {
+			result = append(result, record)
+		}
+	}
+	return result, nil
+}
+
+// 获取书籍的借阅历史
+func (l *Library) GetBookBorrowHistory(isbn string) ([]BorrowRecord, error) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+
+	if _, exists := l.books[isbn]; !exists {
+		return nil, fmt.Errorf("书籍不存在")
+	}
+
+	history := make([]BorrowRecord, 0)
+	for _, record := range l.records {
+		if record.BookISBN == isbn {
+			history = append(history, record)
+		}
+	}
+	return history, nil
+}
+
+// 处理借阅/归还/报告请求
+func (l *Library) processRequests() {
+	defer l.wg.Done()
+	for {
+		select {
+		case req := <-l.requests:
+			// 处理借阅/归还请求
+			switch req.Action {
+			case Borrow:
+				req.Response <- l.borrowBook(req.UserID, req.BookISBN)
+			case Return:
+				req.Response <- l.returnBook(req.UserID, req.BookISBN)
+			}
+		case rep := <-l.reports:
+			// 处理报告请求
+			switch rep.Type {
+			case BookReport:
+				rep.Response <- l.getBookReport(rep.Data)
+			case UserReport:
+				rep.Response <- l.getUserReport(rep.Data)
+			case LibraryReport:
+				rep.Response <- l.getLibraryReport()
+			}
+		case <-l.ctx.Done():
+			return
+		}
+	}
+
+}
+
+// 生成借阅ID
+func (l *Library) genRecordID(userID, bookISBN string) string {
+	return fmt.Sprintf("[%s][%s]", userID, bookISBN)
+}
+func (l *Library) borrowBook(userID, isbn string) BorrowResult {
+	l.mu.Lock() // 互斥锁
+	defer l.mu.Unlock()
+
+	user, uExists := l.users[userID]
+	if !uExists {
+		return BorrowResult{false, fmt.Sprintf("用户ID %s 不存在", userID)}
+	}
+
+	book, bExist := l.books[isbn]
+	if !bExist {
+		return BorrowResult{false, fmt.Sprintf("书籍ISBN %s 不存在", isbn)}
+	}
+
+	// 检查是否已经借阅过且未归还
+	for _, record := range l.records {
+		if record.UserID == userID &&
+			record.BookISBN == isbn &&
+			record.Status == Active {
+			return BorrowResult{false, "您已经借阅了这本书且尚未归还"}
+		}
+	}
+
+	book.mu.Lock()
+	defer book.mu.Unlock()
+	if book.Available == 0 { //库存为0
+		return BorrowResult{false, "借阅失败，书籍库存为0"}
+	}
+
+	//成功借阅
+	book.Available--
+	// 创建借书纪录
+	record := BorrowRecord{
+		RecordID: l.genRecordID(userID, isbn),
+		UserID:   userID,
+		BookISBN: isbn,
+		Borrowed: time.Now(),
+	}
+	l.records = append(l.records, record)
+
+	return BorrowResult{true, fmt.Sprintf("%s 成功借阅《%s》", user.Name, book.Title)}
+}
+
+func (l *Library) returnBook(userID, isbn string) BorrowResult {
+	l.mu.Lock() // 互斥锁
+	defer l.mu.Unlock()
+
+	user, uExists := l.users[userID]
+	if !uExists {
+		return BorrowResult{false, fmt.Sprintf("用户ID %s 不存在", userID)}
+	}
+
+	book, bExist := l.books[isbn]
+	if !bExist {
+		return BorrowResult{false, fmt.Sprintf("书籍ISBN %s 不存在", isbn)}
+	}
+
+	book.mu.Lock()
+	defer book.mu.Unlock()
+	if book.Available == book.Copies { //库存已满
+		return BorrowResult{false, "归还失败，书籍库存已满"}
+	}
+
+	//成功归还
+	book.Available++
+	// 寻找借书记录,填充归还时间
+	returned := false
+	for i := range l.records {
+		if l.records[i].UserID == userID &&
+			l.records[i].BookISBN == isbn &&
+			l.records[i].Status == Active {
+			l.records[i].Returned = time.Now()
+			l.records[i].Status = Returned
+			returned = true
+			break
+		}
+	}
+	if !returned {
+		return BorrowResult{false, "没有找到对应的借阅记录"}
+	}
+	return BorrowResult{true, fmt.Sprintf("%s 成功归还《%s》", user.Name, book.Title)}
+}
+
+// 获取书籍报告
+func (l *Library) getBookReport(isbn string) interface{} {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+
+	book, exist := l.books[isbn]
+	if !exist {
+		return fmt.Sprintf("图书报告:\n找不到书籍:%s}", isbn)
+	}
+	return struct {
+		ISBN      string
+		Title     string
+		Author    string
+		Copies    int
+		Available int
+		Borrowed  int
+	}{
+		ISBN:      book.ISBN,
+		Title:     book.Title,
+		Author:    book.Author,
+		Copies:    book.Copies,
+		Available: book.Available,
+		Borrowed:  book.Copies - book.Available,
+	}
+
+}
+
+// 获取用户报告
+func (l *Library) getUserReport(userID string) interface{} {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+
+	user, exist := l.users[userID]
+	if !exist {
+		return fmt.Sprintf("图书报告:\n找不到用户:%s}", userID)
+	}
+	return *user
+}
+
+// 获取图书馆整体报告
+func (l *Library) getLibraryReport() interface{} {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+
+	var totalBooks, totalAvailable = 0, 0
+	for _, book := range l.books {
+		book.mu.Lock()
+		totalBooks += book.Copies
+		totalAvailable += book.Available
+		book.mu.Unlock()
+	}
+	totalUsers := len(l.users)
+
+	var activeBorrows = 0
+	for _, record := range l.records {
+		if record.Returned.IsZero() {
+			activeBorrows++
+		}
+	}
+
+	borrowRate := float64(activeBorrows) / float64(totalUsers)
+
+	return struct {
+		TotalBooks     int
+		TotalAvailable int
+		TotalUsers     int
+		ActiveBorrows  int
+		BorrowRate     string
+	}{
+		TotalBooks:     totalBooks,
+		TotalAvailable: totalAvailable,
+		TotalUsers:     totalUsers,
+		ActiveBorrows:  activeBorrows,
+		BorrowRate:     fmt.Sprintf("%.2f", borrowRate),
+	}
+	//{TotalBooks:12 TotalAvailable:9 TotalUsers:3 ActiveBorrows:2 BorrowRate:0.67}
+}
+
+// 生成报告
+func (l *Library) GenerateReport(reportType ReportType, data string) interface{} {
+	response := make(chan interface{})
+	l.reports <- ReportRequest{
+		Type:     reportType,
+		Data:     data,
+		Response: response,
+	}
+	return <-response
+
+}
+
+func main() {
+	// 创建图书馆
+	library := NewLibrary()
+
+	// 添加书籍
+	books := []*Book{
+		NewBook("978-3-16-148410-0", "The Go Programming Language", "Alan A. Donovan", 5),
+		NewBook("978-0-13-419044-0", "Concurrency in Go", "Katherine Cox-Buday", 3),
+		NewBook("978-1-491-91040-7", "Go in Action", "William Kennedy", 4),
+	}
+	for _, book := range books {
+		library.AddBook(book)
+	}
+
+	// 添加用户
+	users := []*User{
+		NewUser("U001", "Alice"),
+		NewUser("U002", "Bob"),
+		NewUser("U003", "Charlie"),
+	}
+	for _, user := range users {
+		library.AddUser(user)
+	}
+
+	// 启动图书馆服务
+	library.Start()
+
+	// 并发借阅操作
+	var wg sync.WaitGroup
+	borrowOperations := []struct {
+		userID, isbn string
+	}{
+		{"U001", "978-3-16-148410-0"},
+		{"U002", "978-3-16-148410-0"},
+		{"U003", "978-0-13-419044-0"},
+		{"U001", "978-1-491-91040-7"},
+	}
+	wg.Add(len(borrowOperations))
+	for i, op := range borrowOperations {
+		go func(opNum int, userID, isbn string) {
+			defer wg.Done()
+			result := library.BorrowBook(userID, isbn)
+			fmt.Printf("操作%d: %s\n", opNum, result.Message)
+		}(i+1, op.userID, op.isbn)
+	}
+	wg.Wait()
+
+	// 并发归还操作
+	returnOperations := []struct {
+		userID, isbn string
+	}{
+		{"U001", "978-3-16-148410-0"},
+		{"U003", "978-0-13-419044-0"},
+	}
+	wg.Add(len(returnOperations))
+	for i, op := range returnOperations {
+		go func(opNum int, userID, isbn string) {
+			defer wg.Done()
+			result := library.ReturnBook(userID, isbn)
+			fmt.Printf("操作%d: %s\n", opNum, result.Message)
+		}(i+1, op.userID, op.isbn)
+	}
+	wg.Wait()
+
+	// 生成报告
+	bookReport := library.GenerateReport(BookReport, "978-3-16-148410-0")
+	userReport := library.GenerateReport(UserReport, "U001")
+	libraryReport := library.GenerateReport(LibraryReport, "")
+
+	fmt.Println("\n图书报告:")
+	fmt.Printf("%+v\n", bookReport)
+
+	fmt.Println("\n用户报告:")
+	fmt.Printf("%+v\n", userReport)
+
+	fmt.Println("\n图书馆整体报告:")
+	fmt.Printf("%+v\n", libraryReport)
+
+	// 停止图书馆服务
+	library.Stop()
+}

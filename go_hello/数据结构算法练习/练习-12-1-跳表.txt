@@ -1,0 +1,219 @@
+package main
+
+import (
+	"fmt"
+	"math/rand"
+)
+
+type (
+	//链表节点
+	node[T comparable] struct {
+		value T
+		next  []*node[T] // 每层的下一个节点（len = 当前高度）	index i=0代表第0层
+	}
+	// LessFunc 定义T的比较函数
+	LessFunc[T any] func(a, b T) bool
+	//SkipList 跳表
+	SkipList[T comparable] struct {
+		head     *node[T] //dumpy头指针
+		level    int      // 当前跳表最大高度
+		maxLevel int      // 允许的最大层数
+		prob     float64  // 每次抛硬币提升层数的概率
+		less     LessFunc[T]
+		isDebug  bool
+	}
+)
+
+// NewSkipList 创建跳表
+func NewSkipList[T comparable](maxLevel int, prob float64, less LessFunc[T]) *SkipList[T] {
+	head := &node[T]{next: make([]*node[T], maxLevel)}
+	sl := &SkipList[T]{
+		head:     head,
+		level:    1,
+		maxLevel: maxLevel,
+		prob:     prob,
+		less:     less,
+	}
+	return sl
+}
+
+// Insert 插入一个值
+func (sl *SkipList[T]) Insert(value T) bool {
+	//prev记录每一层要插入节点的前驱节点
+	prev := make([]*node[T], sl.maxLevel)
+	curr := sl.head
+	//从sl当前高度的顶层开始查找
+	for i := sl.level - 1; i >= 0; i-- {
+		for curr.next != nil && curr.next[i] != nil && sl.less(curr.next[i].value, value) {
+			curr = curr.next[i]
+		}
+		//如果下一节点相等就是找到value,不插入
+		if curr.next != nil && curr.next[i] != nil && curr.next[i].value == value {
+			return false
+		}
+		//当前层跳不动,往下一层,记录prev前驱节点
+		prev[i] = curr
+	}
+
+	//新节点获取随机高度
+	newLevel := sl.randomLevel()
+	//新节点高度大于跳表当前高度,补齐prev
+	if newLevel > sl.level {
+		for i := sl.level; i < newLevel; i++ {
+			//前驱为head(dumpy)
+			prev[i] = sl.head
+		}
+		//更新sl当前高度
+		sl.level = newLevel
+	}
+	newNodes := make([]*node[T], newLevel)
+	for i := 0; i < newLevel; i++ {
+		newNodes[i] = &node[T]{
+			value: value,
+			next:  make([]*node[T], sl.level),
+		}
+		//前驱.next,newNode.next同时赋值
+		newNodes[i].next[i] = prev[i].next[i]
+		prev[i].next[i] = newNodes[i]
+	}
+	//newNodes从最底层到次顶层,每一层的next[i-1]指向下一层的
+	for i := 0; i < newLevel-1; i++ {
+		newNodes[i+1].next[i] = newNodes[i]
+	}
+	return true
+}
+
+// Search 查找一个值是否存在
+func (sl *SkipList[T]) Search(value T) bool {
+	if sl.isDebug {
+		fmt.Printf("Search %+v:\n", value)
+	}
+
+	curr := sl.head
+	//从顶层开始查找
+	for i := sl.level - 1; i >= 0; i-- {
+		if sl.isDebug {
+			fmt.Printf("Curr Level:%d || ", i)
+		}
+		// 当前层从左到右
+		for curr.next != nil && curr.next[i] != nil && sl.less(curr.next[i].value, value) {
+			if sl.isDebug {
+				fmt.Printf("currVal:%d, ", curr.next[i].value)
+			}
+			curr = curr.next[i]
+		}
+		//如果下一节点相等就是找到
+		if curr.next != nil && curr.next[i] != nil && curr.next[i].value == value {
+			if sl.isDebug {
+				fmt.Printf("Next is %d! ", value)
+			}
+			return true
+		}
+		//当前层跳不动,往下一层
+		if sl.isDebug {
+			fmt.Println("Next Level")
+		}
+
+	}
+	//找不到
+	return false
+}
+
+// Delete 删除一个值
+func (sl *SkipList[T]) Delete(value T) bool {
+	//prev记录每一层要删除节点的前驱节点
+	prev := make([]*node[T], sl.maxLevel)
+	curr := sl.head
+	//从sl当前高度的顶层开始查找
+	for i := sl.level - 1; i >= 0; i-- {
+		for curr.next != nil && curr.next[i] != nil && sl.less(curr.next[i].value, value) {
+			curr = curr.next[i]
+		}
+		//当前层跳不动,往下一层,并记录prev前驱节点
+		prev[i] = curr
+	}
+	//到达第0层,查看下一个节点是否要删除的节点
+	if curr.next != nil && curr.next[0] != nil && curr.next[0].value != value {
+		//不是
+		return false
+	}
+	//每一层检查next是否要删除节点,是的话删除
+	for i := sl.level - 1; i >= 0; i-- {
+		if prev[i].next[i] != nil && prev[i].next[i].value == value {
+			delNode := prev[i].next[i]
+			prev[i].next[i] = delNode.next[i]
+			delNode.next = nil //指针置空,释放资源
+		}
+	}
+	//删除后,可能出现sl高度降低的情况
+	for i := sl.level - 1; i >= 0; i-- {
+		if sl.head.next[i] == nil {
+			sl.level--
+		}
+	}
+	return true
+}
+
+func (sl *SkipList[T]) randomLevel() int {
+	level := 1
+	for rand.Float64() < sl.prob && level < sl.maxLevel {
+		level++
+	}
+	return level
+}
+
+func (sl *SkipList[T]) DebugPrint() {
+	fmt.Println("****** SkipList DebugPrint:")
+	fmt.Printf("****** Level:%d, MaxLevel:%d\n", sl.level, sl.maxLevel)
+	for i := sl.level - 1; i >= 0; i-- {
+		fmt.Printf("****** Level %d:[", i)
+		curr := sl.head
+		for curr.next != nil && curr.next[i] != nil {
+			fmt.Printf("%d->", curr.next[i].value)
+			curr = curr.next[i]
+		}
+		fmt.Println("]")
+	}
+	fmt.Println("")
+}
+
+func main() {
+	sl := NewSkipList[int](6, 0.5, func(a, b int) bool {
+		return a < b
+	})
+
+	fmt.Println("====== 插入元素 ======")
+	for _, v := range []int{10, 20, 30, 40, 50, 60, 70, 80} {
+		inserted := sl.Insert(v)
+		fmt.Printf("Insert %d → %v\n", v, inserted)
+	}
+	sl.DebugPrint()
+
+	fmt.Println("\n====== 重复插入（应返回 false） ======")
+	fmt.Println("Insert 30 again:", sl.Insert(30))
+	fmt.Println("Insert 80 again:", sl.Insert(80))
+
+	fmt.Println("\n====== 查询测试（存在/不存在） ======")
+	fmt.Println("Search 10:", sl.Search(10)) // true
+	fmt.Println("Search 25:", sl.Search(25)) // false
+	fmt.Println("Search 80:", sl.Search(80)) // true
+	fmt.Println("Search 99:", sl.Search(99)) // false
+
+	fmt.Println("\n====== 删除测试（头/尾/中间/不存在） ======")
+	fmt.Println("Delete 10:", sl.Delete(10)) // true
+	fmt.Println("Delete 80:", sl.Delete(80)) // true
+	fmt.Println("Delete 50:", sl.Delete(50)) // true
+	fmt.Println("Delete 25:", sl.Delete(25)) // false
+	sl.DebugPrint()
+
+	fmt.Println("\n====== 再次搜索（验证删除效果） ======")
+	fmt.Println("Search 10:", sl.Search(10)) // false
+	fmt.Println("Search 50:", sl.Search(50)) // false
+	fmt.Println("Search 60:", sl.Search(60)) // true
+
+	fmt.Println("\n====== 最后清空所有元素 ======")
+	for _, v := range []int{20, 30, 40, 60, 70} {
+		sl.Delete(v)
+	}
+	sl.DebugPrint()
+}

@@ -1,0 +1,359 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+)
+
+// HealthChecker 接口 定义健康检查方法
+type HealthChecker interface {
+	HealthCheck() (ServiceStatus, error)
+}
+
+// ServiceConfig 定义服务监控配置
+type ServiceConfig struct {
+	Name     string        // 服务名称
+	URL      string        // 检查地址
+	Interval time.Duration // 检查间隔
+	Timeout  time.Duration // 单次检查超时
+	Retries  int           // 重试次数
+	Group    string        // 服务分组
+}
+
+// ServiceMonitor 单个服务的监控器
+type ServiceMonitor struct {
+	Config         ServiceConfig //服务配置
+	Status         ServiceStatus //当前状态
+	RecentlyResult []CheckResult //最近的服务状态
+	//上下文系统
+	mu         sync.RWMutex
+	CancelFunc context.CancelFunc // 取消
+}
+
+// CheckResult 服务检查的结果
+type CheckResult struct {
+	Name      string        //服务名字
+	Status    ServiceStatus //服务状态
+	CheckTime time.Time     //检查时间
+	Error     error         //错误信息
+}
+
+// ServiceStatus 服务状态
+type ServiceStatus int
+
+const (
+	Active  ServiceStatus = iota //活跃
+	Stopped                      //停止
+	Hang                         //挂起
+	Dead                         //死亡
+	Unknown                      //未知
+)
+
+func (s ServiceStatus) String() string {
+	switch s {
+	case Active:
+		return "Active"
+	case Stopped:
+		return "Stopped"
+	case Hang:
+		return "Hang"
+	case Dead:
+		return "Dead"
+	case Unknown:
+		return "Unknown"
+	default:
+		return "Unknown"
+	}
+}
+
+// HealthCheck 实现HealthChecker接口：定义健康检查方法
+func (m *ServiceMonitor) HealthCheck() (ServiceStatus, error) {
+
+	name := m.Config.Name
+	posStat := mockData[name]
+	//fmt.Printf("posStat: %v\n", posStat)
+
+	result := posStat.Statuses[posStat.Pos]
+	posStat.Pos++
+	if posStat.Pos >= len(posStat.Statuses) {
+		posStat.Pos = 0
+	}
+	return result, nil
+}
+
+// MonitorTask 监控任务
+type MonitorTask struct {
+	Monitor *ServiceMonitor //监控器
+	Ctx     context.Context //上下文
+}
+
+// Worker 执行任务的工作线程
+type Worker struct {
+	ID   string
+	task *MonitorTask
+	// mu   sync.RWMutex
+}
+
+func (w *Worker) run(schedulerCtx context.Context, resultChan chan CheckResult) {
+	fmt.Printf("[线程]%s 开始工作\n", w.ID)
+	//定时器
+	ticker := time.NewTicker(w.task.Monitor.Config.Interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-schedulerCtx.Done(): //调度器上下文
+			fmt.Printf("[线程]%s 停止工作,原因:调度器停止\n", w.ID)
+			return
+		case <-w.task.Ctx.Done(): //任务上下文
+			fmt.Printf("[线程]%s 停止工作,原因:服务移除\n", w.ID)
+			return
+		case <-ticker.C:
+
+			monitor := w.task.Monitor
+			var status ServiceStatus
+			var err error
+			//失败多次重试
+			for i := 0; i < monitor.Config.Retries; i++ {
+				status, err = monitor.HealthCheck()
+				if err == nil {
+					break
+				}
+				time.Sleep(monitor.Config.Interval)
+			}
+			//发送结果到通道
+			var result CheckResult
+			if err == nil {
+				//检查成功
+				result = CheckResult{
+					Name:      monitor.Config.Name,
+					Status:    status,
+					CheckTime: time.Now(),
+					Error:     nil,
+				}
+			} else {
+				//检查失败,原因超时等...
+				result = CheckResult{
+					Name:      monitor.Config.Name,
+					Status:    Unknown,
+					CheckTime: time.Now(),
+					Error:     err,
+				}
+			}
+			resultChan <- result
+		}
+	}
+}
+
+// HealthCheckScheduler 调度中心
+type HealthCheckScheduler struct {
+	//所有监控器map key:ServiceName curr:monitor
+	monitors map[string]*ServiceMonitor
+	//工作者池map key:ServiceName curr:worker
+	workerPool map[string]*Worker
+	// 通道系统
+	resultChan chan CheckResult
+	//并发系统
+	mu sync.RWMutex
+	//上下文系统
+	ctx        context.Context
+	cancelFunc context.CancelFunc
+}
+
+func NewHealthCheckScheduler() *HealthCheckScheduler {
+	ctx, cancel := context.WithCancel(context.Background())
+	//TODO
+	ts := &HealthCheckScheduler{
+		monitors:   make(map[string]*ServiceMonitor),
+		workerPool: make(map[string]*Worker),
+		resultChan: make(chan CheckResult, 1000),
+
+		ctx:        ctx,
+		cancelFunc: cancel,
+	}
+	return ts
+}
+
+// Start 开始运行调度器
+func (ts *HealthCheckScheduler) Start() {
+	go ts.processResult()
+}
+
+// Stop 停止运行调度器
+func (ts *HealthCheckScheduler) Stop() {
+	ts.cancelFunc()
+	close(ts.resultChan)
+	time.Sleep(200 * time.Millisecond)
+}
+
+// AddService 动态添加监控服务
+func (ts *HealthCheckScheduler) AddService(config ServiceConfig) {
+	ctx, cancel := context.WithCancel(context.Background())
+
+	monitor := &ServiceMonitor{
+		Config:         config,
+		Status:         Unknown,
+		RecentlyResult: make([]CheckResult, 3),
+		CancelFunc:     cancel,
+	}
+	worker := &Worker{
+		ID: fmt.Sprintf("Worker-%s", config.Name),
+		task: &MonitorTask{
+			Monitor: monitor,
+			Ctx:     ctx,
+		},
+	}
+
+	ts.mu.Lock()
+	ts.monitors[config.Name] = monitor
+	ts.workerPool[config.Name] = worker
+	ts.mu.Unlock()
+
+	go worker.run(ts.ctx, ts.resultChan)
+}
+
+// RemoveService 动态移除监控服务
+func (ts *HealthCheckScheduler) RemoveService(config ServiceConfig) {
+	monitor, exists := ts.monitors[config.Name]
+	if !exists {
+		fmt.Printf("[移除]服务%s不存在\n", config.Name)
+	}
+	//通知monitor取消
+	monitor.CancelFunc()
+
+	ts.mu.Lock()
+	delete(ts.monitors, config.Name) //移除服务映射
+	ts.mu.Unlock()
+}
+
+// PrintStats 打印调度器状态
+func (ts *HealthCheckScheduler) PrintStats() {
+	var sb strings.Builder
+	sb.WriteString("\n******* HealthCheckScheduler Stats *******\n")
+
+	ts.mu.RLock()
+	monNum := len(ts.monitors)
+	sb.WriteString(fmt.Sprintf("*** len(ts.monitors): %d \n", monNum))
+	//状态快照
+	snapshot := make(map[string]ServiceStatus)
+	for name, mon := range ts.monitors {
+		mon.mu.RLock()
+		snapshot[name] = mon.Status
+		mon.mu.RUnlock()
+		str := fmt.Sprintf("*** 服务:%s, 状态:%s\n", name, mon.Status)
+		sb.WriteString(str)
+	}
+	ts.mu.RUnlock()
+	sb.WriteString("******* HealthCheckScheduler Stats *******\n\n")
+	fmt.Print(sb.String())
+}
+
+// 处理检查结果
+func (ts *HealthCheckScheduler) processResult() {
+	for {
+		select {
+		case <-ts.ctx.Done():
+			return
+		case result := <-ts.resultChan:
+			ts.mu.RLock()
+			monitor := ts.monitors[result.Name]
+			ts.mu.RUnlock()
+
+			monitor.mu.Lock()
+			monitor.Status = result.Status
+			monitor.RecentlyResult = append(monitor.RecentlyResult, result)
+			if len(monitor.RecentlyResult) > 3 {
+				monitor.RecentlyResult = monitor.RecentlyResult[1:]
+			}
+			monitor.mu.Unlock()
+
+			if result.Status != Active {
+				go ts.triggerWarn(result)
+			}
+		}
+	}
+}
+
+func (ts *HealthCheckScheduler) triggerWarn(result CheckResult) {
+	fmt.Printf("[警告]服务:%s 状态:%s\n", result.Name, result.Status)
+}
+
+type PosStat struct {
+	Pos      int
+	Statuses []ServiceStatus
+}
+
+var mockData = map[string]*PosStat{
+	"payment": &PosStat{0, []ServiceStatus{Active, Active, Active, Active, Active, Active, Active, Active, Active, Active, Active, Active, Active, Active, Hang, Active, Active, Active, Active, Active, Active, Active, Active, Active, Dead, Unknown, Active, Active, Active, Active}},
+	"product": &PosStat{0, []ServiceStatus{Active, Active, Stopped, Active, Active, Active, Active, Active, Hang, Active, Active, Active, Active, Active, Active, Active, Active, Active, Active, Dead, Active, Active, Active, Active, Active, Active, Active, Active, Active, Hang}},
+	"order":   &PosStat{0, []ServiceStatus{Active, Active, Active, Active, Hang, Active, Active, Active, Active, Active, Active, Stopped, Active, Active, Active, Active, Active, Active, Active, Active, Active, Active, Dead, Active, Active, Active, Unknown, Active, Active, Active}},
+	"message": &PosStat{0, []ServiceStatus{Active, Hang, Active, Active, Active, Active, Active, Active, Active, Active, Active, Active, Active, Stopped, Active, Active, Active, Active, Active, Dead, Active, Active, Active, Active, Active, Active, Active, Active, Hang, Active}},
+}
+
+func main() {
+
+	scheduler := NewHealthCheckScheduler()
+	scheduler.Start() //开始运行调度器
+
+	services := []ServiceConfig{
+		{
+			Name:     "payment",
+			URL:      "https://api/payment/health",
+			Interval: 2 * time.Second,
+			Timeout:  2 * time.Second,
+			Retries:  3,
+		},
+		{
+			Name:     "product",
+			URL:      "https://api/product/health",
+			Interval: 2 * time.Second,
+			Timeout:  2 * time.Second,
+			Retries:  3,
+		},
+		{
+			Name:     "order",
+			URL:      "https://api/order/health",
+			Interval: 3 * time.Second,
+			Timeout:  3 * time.Second,
+			Retries:  3,
+		},
+		{
+			Name:     "message",
+			URL:      "https://api/message/health",
+			Interval: 3 * time.Second,
+			Timeout:  3 * time.Second,
+			Retries:  3,
+		},
+	}
+	for _, service := range services {
+		go scheduler.AddService(service) //并发添加服务
+	}
+
+	//go func() {
+	//	//6s后移除 payment 服务
+	//	time.Sleep(6 * time.Second)
+	//	go scheduler.RemoveService(services[0])
+	//}()
+	//
+	//go func() {
+	//	//9s后移除 product 服务
+	//	time.Sleep(9 * time.Second)
+	//	go scheduler.RemoveService(services[1])
+	//}()
+
+	// 每秒打印一次调度器状态
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	go func() {
+		for range ticker.C {
+			scheduler.PrintStats()
+		}
+	}()
+
+	//20秒后停止调度器
+	time.Sleep(120 * time.Second)
+	scheduler.Stop()
+}
